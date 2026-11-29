@@ -77,6 +77,7 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 		"soa_id":         soa.SOAID,
 		"soa_number":     soa.SOANumber,
 		"player_id":      soa.PlayerID,
+		"player_user_id": soa.PlayerID,
 		"player_name":    playerName,
 		"jersey_number":  jersey,
 		"age_category":   ageCategory,

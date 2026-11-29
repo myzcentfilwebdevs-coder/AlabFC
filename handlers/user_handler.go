@@ -121,6 +121,8 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 
 	return fiber.Map{
 		"player_id":       p.PlayerID,
+		"player_user_id":  p.PlayerID,
+		"user_id":         p.PlayerID,
 		"first_name":      p.FirstName,
 		"middle_name":     p.MiddleName,
 		"last_name":       p.LastName,
@@ -139,6 +141,17 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 		"created_by":      p.CreatedBy,
 		"created_by_name": createdByName,
 		"created_at":      p.CreatedAt,
+		"profile": fiber.Map{
+			"first_name":      p.FirstName,
+			"middle_name":     p.MiddleName,
+			"last_name":       p.LastName,
+			"birthdate":       birthdate,
+			"gender_id":       p.GenderID,
+			"age_category_id": p.AgeCategoryID,
+			"position_id":     p.PositionID,
+			"jersey_number":   p.JerseyNumber,
+			"avatar_url":      p.AvatarURL,
+		},
 	}
 }
 
@@ -733,17 +746,18 @@ func GetMyPlayers(c *fiber.Ctx) error {
 			}
 		}
 		result = append(result, fiber.Map{
-			"link_id":       l.ID,
-			"player_id":     l.PlayerID,
-			"first_name":    firstName,
-			"last_name":     lastName,
-			"full_name":     strings.TrimSpace(firstName + " " + lastName),
-			"jersey_number": jersey,
-			"relationship":  relName,
-			"player":        l.Player,
-			"gender":        gender,
-			"age_category":  ageCat,
-			"position":      pos,
+			"link_id":        l.ID,
+			"player_id":      l.PlayerID,
+			"player_user_id": l.PlayerID,
+			"first_name":     firstName,
+			"last_name":      lastName,
+			"full_name":      strings.TrimSpace(firstName + " " + lastName),
+			"jersey_number":  jersey,
+			"relationship":   relName,
+			"player":         l.Player,
+			"gender":         gender,
+			"age_category":   ageCat,
+			"position":       pos,
 		})
 	}
 

@@ -75,6 +75,14 @@ func resolveAppBaseURL(c *fiber.Ctx) string {
 }
 
 func Register(c *fiber.Ctx) error {
+	return registerWithRole(c, "Parent", models.RefRoleParent)
+}
+
+func RegisterAdmin(c *fiber.Ctx) error {
+	return registerWithRole(c, "Admin", models.RefRoleAdmin)
+}
+
+func registerWithRole(c *fiber.Ctx, roleName string, defaultRoleID int) error {
 	var req struct {
 		Username    string  `json:"username"`
 		Email       string  `json:"email"`
@@ -112,8 +120,8 @@ func Register(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Username or email already exists"})
 	}
 
-	roleID := models.RefRoleParent
-	if seq := getRefSeqnumByName("Parent"); seq != nil {
+	roleID := defaultRoleID
+	if seq := getRefSeqnumByName(roleName); seq != nil {
 		roleID = *seq
 	}
 

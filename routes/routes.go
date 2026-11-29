@@ -31,6 +31,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Delete("/references/:seqnum", middleware.RequireAuth(), middleware.RequireModule(28), handlers.DeleteReference)
 
 	api.Post("/auth/register", handlers.Register)
+	api.Post("/auth/register-admin", handlers.RegisterAdmin)
 	api.Get("/auth/verify-email", handlers.VerifyEmailLink)
 	api.Get("/auth/registration-status", handlers.GetRegistrationStatus)
 	api.Post("/auth/resend-verification", handlers.ResendVerificationEmail)

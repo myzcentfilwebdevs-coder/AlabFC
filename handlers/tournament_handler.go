@@ -110,6 +110,7 @@ func formatRoster(r models.TournamentRoster, refMap map[int]string) fiber.Map {
 		"roster_id":      r.RosterID,
 		"tournament_id":  r.TournamentID,
 		"player_id":      r.PlayerID,
+		"player_user_id": r.PlayerID,
 		"first_name":     firstName,
 		"last_name":      lastName,
 		"full_name":      strings.TrimSpace(firstName + " " + lastName),

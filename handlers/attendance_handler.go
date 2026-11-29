@@ -295,20 +295,21 @@ func GetSessionAttendance(c *fiber.Ctx) error {
 		}
 
 		rows = append(rows, fiber.Map{
-			"player_id":     p.PlayerID,
-			"first_name":    p.FirstName,
-			"last_name":     p.LastName,
-			"full_name":     strings.TrimSpace(p.FirstName + " " + p.LastName),
-			"jersey_number": p.JerseyNumber,
-			"age_category":  ageCategory,
-			"position":      position,
-			"avatar_url":    p.AvatarURL,
-			"attendance_id": attendanceID,
-			"status_id":     statusID,
-			"status":        statusName,
-			"attended":      attended,
-			"check_in_time": checkInTime,
-			"remarks":       remarks,
+			"player_id":      p.PlayerID,
+			"player_user_id": p.PlayerID,
+			"first_name":     p.FirstName,
+			"last_name":      p.LastName,
+			"full_name":      strings.TrimSpace(p.FirstName + " " + p.LastName),
+			"jersey_number":  p.JerseyNumber,
+			"age_category":   ageCategory,
+			"position":       position,
+			"avatar_url":     p.AvatarURL,
+			"attendance_id":  attendanceID,
+			"status_id":      statusID,
+			"status":         statusName,
+			"attended":       attended,
+			"check_in_time":  checkInTime,
+			"remarks":        remarks,
 		})
 	}
 
@@ -681,6 +682,7 @@ func GetAllPlayersAttendanceHistory(c *fiber.Ctx) error {
 
 		result = append(result, fiber.Map{
 			"player_id":      p.PlayerID,
+			"player_user_id": p.PlayerID,
 			"first_name":     p.FirstName,
 			"last_name":      p.LastName,
 			"full_name":      strings.TrimSpace(p.FirstName + " " + p.LastName),
@@ -824,21 +826,22 @@ func GetDailyAttendance(c *fiber.Ctx) error {
 		}
 
 		rows = append(rows, fiber.Map{
-			"player_id":     p.PlayerID,
-			"first_name":    p.FirstName,
-			"last_name":     p.LastName,
-			"full_name":     strings.TrimSpace(p.FirstName + " " + p.LastName),
-			"jersey_number": p.JerseyNumber,
-			"age_category":  ageCategory,
-			"position":      position,
-			"avatar_url":    p.AvatarURL,
-			"session_id":    sessionID,
-			"attendance_id": attendanceID,
-			"status_id":     statusID,
-			"status":        statusName,
-			"attended":      attended,
-			"check_in_time": checkInTime,
-			"remarks":       remarks,
+			"player_id":      p.PlayerID,
+			"player_user_id": p.PlayerID,
+			"first_name":     p.FirstName,
+			"last_name":      p.LastName,
+			"full_name":      strings.TrimSpace(p.FirstName + " " + p.LastName),
+			"jersey_number":  p.JerseyNumber,
+			"age_category":   ageCategory,
+			"position":       position,
+			"avatar_url":     p.AvatarURL,
+			"session_id":     sessionID,
+			"attendance_id":  attendanceID,
+			"status_id":      statusID,
+			"status":         statusName,
+			"attended":       attended,
+			"check_in_time":  checkInTime,
+			"remarks":        remarks,
 		})
 	}
 
