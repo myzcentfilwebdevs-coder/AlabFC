@@ -68,6 +68,11 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/attendance", middleware.RequireAuth(), middleware.RequireModule(14), handlers.RecordAttendance)
 	api.Post("/attendance/bulk", middleware.RequireAuth(), middleware.RequireModule(14), handlers.RecordBulkAttendance)
 
+	api.Get("/attendance/coaches/daily", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin, models.RefRoleCoach), handlers.GetDailyCoachAttendance)
+	api.Post("/attendance/coaches/daily", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin, models.RefRoleCoach), handlers.RecordDailyCoachAttendance)
+	api.Get("/attendance/coaches/history", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin, models.RefRoleCoach), handlers.GetAllCoachesAttendanceHistory)
+	api.Get("/attendance/coaches/:coach_id", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin, models.RefRoleCoach), handlers.GetCoachAttendanceHistory)
+
 	api.Get("/users", middleware.RequireAuth(), middleware.RequireModule(26), handlers.GetUsers)
 	api.Get("/users/:id", middleware.RequireAuth(), handlers.GetUserByID)
 	api.Put("/users/:id/profile", middleware.RequireAuth(), handlers.UpdateUserProfile)

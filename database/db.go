@@ -212,6 +212,19 @@ func Connect(name string, cfg Config) (*gorm.DB, error) {
 
 	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS age_category_ids TEXT`).Error
 	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS remarks TEXT`).Error
+	_ = db.Exec(`
+		CREATE TABLE IF NOT EXISTS coach_attendance (
+			coach_attendance_id SERIAL PRIMARY KEY,
+			session_id INTEGER NOT NULL REFERENCES training_sessions(session_id) ON DELETE CASCADE,
+			coach_user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+			status_id INTEGER REFERENCES genericreference(seqnum),
+			check_in_time TIMESTAMPTZ,
+			remarks TEXT,
+			recorded_by INTEGER REFERENCES users(user_id) ON DELETE SET NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(session_id, coach_user_id)
+		)
+	`).Error
 
 	stats := inspectDBStorage(db)
 	log.Printf("[DB] Connected: %q | Storage: %s | Tables: %d", name, stats.Storage, stats.TableCount)

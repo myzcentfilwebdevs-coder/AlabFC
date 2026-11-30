@@ -39,3 +39,21 @@ type PlayerAttendance struct {
 func (PlayerAttendance) TableName() string {
 	return "player_attendance"
 }
+
+type CoachAttendance struct {
+	CoachAttendanceID int               `gorm:"column:coach_attendance_id;primaryKey;autoIncrement" json:"coach_attendance_id"`
+	SessionID         int               `gorm:"column:session_id" json:"session_id"`
+	CoachUserID       int               `gorm:"column:coach_user_id" json:"coach_user_id"`
+	StatusID          *int              `gorm:"column:status_id" json:"status_id"`
+	CheckInTime       *time.Time        `gorm:"column:check_in_time" json:"check_in_time"`
+	Remarks           string            `gorm:"column:remarks" json:"remarks"`
+	RecordedBy        *int              `gorm:"column:recorded_by" json:"recorded_by"`
+	CreatedAt         time.Time         `gorm:"column:created_at" json:"created_at"`
+	Session           *TrainingSession  `gorm:"foreignKey:SessionID;references:SessionID" json:"session,omitempty"`
+	Coach             *User             `gorm:"foreignKey:CoachUserID;references:UserID" json:"coach,omitempty"`
+	Status            *GenericReference `gorm:"foreignKey:StatusID;references:Seqnum" json:"status,omitempty"`
+}
+
+func (CoachAttendance) TableName() string {
+	return "coach_attendance"
+}
