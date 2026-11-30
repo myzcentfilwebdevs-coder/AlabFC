@@ -8,9 +8,17 @@ const (
 
 	RefAccountActive = 10
 
+	RefTournamentCancelled = 40
+
 	RefSOAUnpaid  = 42
 	RefSOAPartial = 43
 	RefSOAPaid    = 44
+	RefSOAOverdue = 45
+
+	RefFeeMonthlyTraining = 52
+	RefFeeRegistration    = 53
+	RefFeeTournament      = 54
+	RefFeeJersey          = 55
 )
 
 type GenericReference struct {

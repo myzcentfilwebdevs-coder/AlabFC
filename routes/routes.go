@@ -85,6 +85,10 @@ func SetupRoutes(app *fiber.App) {
 	api.Delete("/parents/link-player/:id", middleware.RequireAuth(), middleware.RequireModule(24), handlers.UnlinkParentPlayer)
 
 	api.Get("/soa", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetSOAs)
+	api.Get("/soa/settings", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetSOASettings)
+	api.Put("/soa/settings", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.UpdateSOASettings)
+	api.Get("/soa/compute-preview", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.ComputeSOAPreview)
+	api.Post("/soa/generate-monthly", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.GenerateMonthlySOAs)
 	api.Get("/soa/player/:player_id", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetPlayerSOAs)
 	api.Get("/soa/:id", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetSOAByID)
 	api.Post("/soa", middleware.RequireAuth(), middleware.RequireModule(17), handlers.CreateSOA)

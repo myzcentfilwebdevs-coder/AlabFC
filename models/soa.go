@@ -28,17 +28,37 @@ func (StatementOfAccount) TableName() string {
 }
 
 type SOAItem struct {
-	ItemID      int               `gorm:"column:item_id;primaryKey;autoIncrement" json:"item_id"`
-	SOAID       int               `gorm:"column:soa_id" json:"soa_id"`
-	FeeTypeID   *int              `gorm:"column:fee_type_id" json:"fee_type_id"`
-	Description string            `gorm:"column:description" json:"description"`
-	Amount      float64           `gorm:"column:amount" json:"amount"`
-	CreatedAt   time.Time         `gorm:"column:created_at" json:"created_at"`
-	FeeType     *GenericReference `gorm:"foreignKey:FeeTypeID;references:Seqnum" json:"fee_type,omitempty"`
+	ItemID       int               `gorm:"column:item_id;primaryKey;autoIncrement" json:"item_id"`
+	SOAID        int               `gorm:"column:soa_id" json:"soa_id"`
+	FeeTypeID    *int              `gorm:"column:fee_type_id" json:"fee_type_id"`
+	TournamentID *int              `gorm:"column:tournament_id" json:"tournament_id"`
+	Description  string            `gorm:"column:description" json:"description"`
+	Amount       float64           `gorm:"column:amount" json:"amount"`
+	CreatedAt    time.Time         `gorm:"column:created_at" json:"created_at"`
+	FeeType      *GenericReference `gorm:"foreignKey:FeeTypeID;references:Seqnum" json:"fee_type,omitempty"`
 }
 
 func (SOAItem) TableName() string {
 	return "soa_items"
+}
+
+type SOASetting struct {
+	SettingID                            int       `gorm:"column:setting_id;primaryKey;autoIncrement" json:"setting_id"`
+	TrainingBillingMode                  string    `gorm:"column:training_billing_mode" json:"training_billing_mode"`
+	MonthlyTrainingFee                   float64   `gorm:"column:monthly_training_fee" json:"monthly_training_fee"`
+	PerSessionFee                        float64   `gorm:"column:per_session_fee" json:"per_session_fee"`
+	DefaultRegistrationFee               float64   `gorm:"column:default_registration_fee" json:"default_registration_fee"`
+	DefaultJerseyFee                     float64   `gorm:"column:default_jersey_fee" json:"default_jersey_fee"`
+	DefaultDueDay                        int       `gorm:"column:default_due_day" json:"default_due_day"`
+	ScholarExemptTraining                bool      `gorm:"column:scholar_exempt_training" json:"scholar_exempt_training"`
+	AutoPullTournaments                  bool      `gorm:"column:auto_pull_tournaments" json:"auto_pull_tournaments"`
+	RequireParentConsentForTournamentFee bool      `gorm:"column:require_parent_consent_for_tournament_fee" json:"require_parent_consent_for_tournament_fee"`
+	UpdatedBy                            *int      `gorm:"column:updated_by" json:"updated_by"`
+	UpdatedAt                            time.Time `gorm:"column:updated_at" json:"updated_at"`
+}
+
+func (SOASetting) TableName() string {
+	return "soa_settings"
 }
 
 type SOAPayment struct {
