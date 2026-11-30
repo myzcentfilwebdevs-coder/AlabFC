@@ -210,6 +210,7 @@ func Connect(name string, cfg Config) (*gorm.DB, error) {
 	clients[name] = db
 	mu.Unlock()
 
+	_ = db.Exec(`ALTER TABLE players ADD COLUMN IF NOT EXISTS is_scholar BOOLEAN NOT NULL DEFAULT FALSE`).Error
 	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS age_category_ids TEXT`).Error
 	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS remarks TEXT`).Error
 	_ = db.Exec(`

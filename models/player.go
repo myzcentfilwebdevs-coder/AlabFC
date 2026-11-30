@@ -12,6 +12,7 @@ type Player struct {
 	AgeCategoryID *int      `gorm:"column:age_category_id" json:"age_category_id"`
 	PositionID    *int      `gorm:"column:position_id" json:"position_id"`
 	JerseyNumber  *int      `gorm:"column:jersey_number" json:"jersey_number"`
+	IsScholar     bool      `gorm:"column:is_scholar;default:false" json:"is_scholar"`
 	AvatarURL     string    `gorm:"column:avatar_url" json:"avatar_url"`
 	StatusID      int       `gorm:"column:status_id" json:"status_id"`
 	CreatedBy     *int      `gorm:"column:created_by" json:"created_by"`

@@ -119,6 +119,11 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 		}
 	}
 
+	playerType := "Regular"
+	if p.IsScholar {
+		playerType = "Full Scholar"
+	}
+
 	return fiber.Map{
 		"player_id":       p.PlayerID,
 		"player_user_id":  p.PlayerID,
@@ -135,6 +140,8 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 		"position_id":     p.PositionID,
 		"position":        posName,
 		"jersey_number":   p.JerseyNumber,
+		"is_scholar":      p.IsScholar,
+		"player_type":     playerType,
 		"avatar_url":      p.AvatarURL,
 		"status_id":       p.StatusID,
 		"status":          statusName,
@@ -150,6 +157,8 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 			"age_category_id": p.AgeCategoryID,
 			"position_id":     p.PositionID,
 			"jersey_number":   p.JerseyNumber,
+			"is_scholar":      p.IsScholar,
+			"player_type":     playerType,
 			"avatar_url":      p.AvatarURL,
 		},
 	}
@@ -342,6 +351,14 @@ func GetPlayers(c *fiber.Ctx) error {
 		query = query.Where("age_category_id = ?", ageCatID)
 	}
 
+	if scholarParam := strings.TrimSpace(c.Query("is_scholar")); scholarParam != "" {
+		if strings.EqualFold(scholarParam, "true") || scholarParam == "1" {
+			query = query.Where("is_scholar = ?", true)
+		} else if strings.EqualFold(scholarParam, "false") || scholarParam == "0" {
+			query = query.Where("is_scholar = ?", false)
+		}
+	}
+
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
 		like := "%" + search + "%"
 		query = query.Where(
@@ -375,6 +392,7 @@ func CreatePlayer(c *fiber.Ctx) error {
 		Position      string  `json:"position"`
 		PositionID    *int    `json:"position_id"`
 		JerseyNumber  *int    `json:"jersey_number"`
+		IsScholar     bool    `json:"is_scholar"`
 		AvatarURL     string  `json:"avatar_url"`
 		ParentUserID  *int    `json:"parent_user_id"`
 		ParentName    string  `json:"parent_name"`
@@ -423,6 +441,7 @@ func CreatePlayer(c *fiber.Ctx) error {
 		AgeCategoryID: ageCatID,
 		PositionID:    posID,
 		JerseyNumber:  req.JerseyNumber,
+		IsScholar:     req.IsScholar,
 		AvatarURL:     strings.TrimSpace(req.AvatarURL),
 		StatusID:      statusID,
 		CreatedBy:     createdBy,
@@ -475,6 +494,7 @@ func UpdatePlayer(c *fiber.Ctx) error {
 		Position      string  `json:"position"`
 		PositionID    *int    `json:"position_id"`
 		JerseyNumber  *int    `json:"jersey_number"`
+		IsScholar     *bool   `json:"is_scholar"`
 		AvatarURL     string  `json:"avatar_url"`
 		Status        string  `json:"status"`
 		StatusID      *int    `json:"status_id"`
@@ -513,6 +533,9 @@ func UpdatePlayer(c *fiber.Ctx) error {
 	}
 	if req.JerseyNumber != nil {
 		player.JerseyNumber = req.JerseyNumber
+	}
+	if req.IsScholar != nil {
+		player.IsScholar = *req.IsScholar
 	}
 	if req.AvatarURL != "" {
 		player.AvatarURL = strings.TrimSpace(req.AvatarURL)
@@ -731,10 +754,12 @@ func GetMyPlayers(c *fiber.Ctx) error {
 		ageCat, pos, gender := "", "", ""
 		firstName, lastName := "", ""
 		var jersey *int
+		isScholar := false
 		if l.Player != nil {
 			firstName = l.Player.FirstName
 			lastName = l.Player.LastName
 			jersey = l.Player.JerseyNumber
+			isScholar = l.Player.IsScholar
 			if l.Player.AgeCategoryID != nil {
 				ageCat = refMap[*l.Player.AgeCategoryID]
 			}
@@ -745,6 +770,10 @@ func GetMyPlayers(c *fiber.Ctx) error {
 				gender = refMap[*l.Player.GenderID]
 			}
 		}
+		playerType := "Regular"
+		if isScholar {
+			playerType = "Full Scholar"
+		}
 		result = append(result, fiber.Map{
 			"link_id":        l.ID,
 			"player_id":      l.PlayerID,
@@ -753,6 +782,8 @@ func GetMyPlayers(c *fiber.Ctx) error {
 			"last_name":      lastName,
 			"full_name":      strings.TrimSpace(firstName + " " + lastName),
 			"jersey_number":  jersey,
+			"is_scholar":     isScholar,
+			"player_type":    playerType,
 			"relationship":   relName,
 			"player":         l.Player,
 			"gender":         gender,
