@@ -18,6 +18,23 @@ func getParentChildIDs(parentUserID int) []int {
 	return ids
 }
 
+func getParentChildAgeCategoryIDs(parentUserID int) map[int]bool {
+	childIDs := getParentChildIDs(parentUserID)
+	catSet := make(map[int]bool)
+	if len(childIDs) == 0 {
+		return catSet
+	}
+
+	var players []models.Player
+	database.Get().Select("player_id, age_category_id").Where("player_id IN ?", childIDs).Find(&players)
+	for _, p := range players {
+		if p.AgeCategoryID != nil && *p.AgeCategoryID > 0 {
+			catSet[*p.AgeCategoryID] = true
+		}
+	}
+	return catSet
+}
+
 func canAccessPlayer(c *fiber.Ctx, targetPlayerID int) bool {
 	userID, _ := c.Locals("user_id").(int)
 	roleID, _ := c.Locals("role_id").(int)

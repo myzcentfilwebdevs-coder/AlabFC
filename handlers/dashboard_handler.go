@@ -22,11 +22,16 @@ func GetDashboard(c *fiber.Ctx) error {
 
 	var playerIDs []int
 	var children []models.ParentPlayer
+	var parentCatSet map[int]bool
 
 	if roleID == models.RefRoleParent {
 		db.Preload("Player").Where("parent_user_id = ?", userID).Find(&children)
+		parentCatSet = make(map[int]bool)
 		for _, ch := range children {
 			playerIDs = append(playerIDs, ch.PlayerID)
+			if ch.Player != nil && ch.Player.AgeCategoryID != nil && *ch.Player.AgeCategoryID > 0 {
+				parentCatSet[*ch.Player.AgeCategoryID] = true
+			}
 		}
 	}
 
@@ -40,6 +45,26 @@ func GetDashboard(c *fiber.Ctx) error {
 	db.Model(&models.Tournament{}).
 		Where("status_id = 37 OR start_date >= CURRENT_DATE").
 		Count(&totalUpcomingTournaments)
+
+	var rawSessions []models.TrainingSession
+	db.Preload("AgeCategory").Preload("Coach.Profile").
+		Where("session_date >= ?", todayManilaISO()).
+		Order("session_date ASC, session_id ASC").
+		Find(&rawSessions)
+
+	refMap := getRefMap()
+	upcomingSessions := make([]fiber.Map, 0)
+	for _, s := range rawSessions {
+		if roleID == models.RefRoleParent {
+			if len(playerIDs) == 0 || !sessionMatchesCategorySet(s, parentCatSet) {
+				continue
+			}
+		}
+		upcomingSessions = append(upcomingSessions, formatTrainingSession(s, refMap))
+		if len(upcomingSessions) >= 10 {
+			break
+		}
+	}
 
 	var totalPlayers int64
 	if roleID == models.RefRoleParent {
@@ -93,12 +118,14 @@ func GetDashboard(c *fiber.Ctx) error {
 		},
 		"stats": fiber.Map{
 			"upcoming_tournaments": totalUpcomingTournaments,
+			"upcoming_sessions":    len(upcomingSessions),
 			"total_players":        totalPlayers,
 			"pending_soa_count":    len(pendingSOAs),
 			"total_balance":        totalBalance,
 		},
 		"children":             children,
 		"upcoming_tournaments": upcomingTournaments,
+		"upcoming_sessions":    upcomingSessions,
 		"recent_attendance":    recentAttendance,
 		"soas":                 pendingSOAs,
 	})

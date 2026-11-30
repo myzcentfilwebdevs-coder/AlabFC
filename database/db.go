@@ -210,6 +210,9 @@ func Connect(name string, cfg Config) (*gorm.DB, error) {
 	clients[name] = db
 	mu.Unlock()
 
+	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS age_category_ids TEXT`).Error
+	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS remarks TEXT`).Error
+
 	stats := inspectDBStorage(db)
 	log.Printf("[DB] Connected: %q | Storage: %s | Tables: %d", name, stats.Storage, stats.TableCount)
 	return db, nil

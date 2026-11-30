@@ -3,17 +3,19 @@ package models
 import "time"
 
 type TrainingSession struct {
-	SessionID     int               `gorm:"column:session_id;primaryKey;autoIncrement" json:"session_id"`
-	Title         string            `gorm:"column:title" json:"title"`
-	SessionDate   string            `gorm:"column:session_date" json:"session_date"`
-	StartTime     *string           `gorm:"column:start_time" json:"start_time"`
-	EndTime       *string           `gorm:"column:end_time" json:"end_time"`
-	Venue         string            `gorm:"column:venue" json:"venue"`
-	AgeCategoryID *int              `gorm:"column:age_category_id" json:"age_category_id"`
-	CoachUserID   *int              `gorm:"column:coach_user_id" json:"coach_user_id"`
-	CreatedAt     time.Time         `gorm:"column:created_at" json:"created_at"`
-	AgeCategory   *GenericReference `gorm:"foreignKey:AgeCategoryID;references:Seqnum" json:"age_category,omitempty"`
-	Coach         *User             `gorm:"foreignKey:CoachUserID;references:UserID" json:"coach,omitempty"`
+	SessionID      int               `gorm:"column:session_id;primaryKey;autoIncrement" json:"session_id"`
+	Title          string            `gorm:"column:title" json:"title"`
+	SessionDate    string            `gorm:"column:session_date" json:"session_date"`
+	StartTime      *string           `gorm:"column:start_time" json:"start_time"`
+	EndTime        *string           `gorm:"column:end_time" json:"end_time"`
+	Venue          string            `gorm:"column:venue" json:"venue"`
+	AgeCategoryID  *int              `gorm:"column:age_category_id" json:"age_category_id"`
+	AgeCategoryIDs string            `gorm:"column:age_category_ids" json:"age_category_ids"`
+	Remarks        string            `gorm:"column:remarks" json:"remarks"`
+	CoachUserID    *int              `gorm:"column:coach_user_id" json:"coach_user_id"`
+	CreatedAt      time.Time         `gorm:"column:created_at" json:"created_at"`
+	AgeCategory    *GenericReference `gorm:"foreignKey:AgeCategoryID;references:Seqnum" json:"age_category,omitempty"`
+	Coach          *User             `gorm:"foreignKey:CoachUserID;references:UserID" json:"coach,omitempty"`
 }
 
 func (TrainingSession) TableName() string {
