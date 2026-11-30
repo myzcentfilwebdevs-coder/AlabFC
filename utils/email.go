@@ -7,12 +7,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/smtp"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var geoSuffixRe = regexp.MustCompile(`(?i)\s*\[geo:\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\]\s*$`)
+
+func CleanVenueDisplay(raw string) string {
+	return strings.TrimSpace(geoSuffixRe.ReplaceAllString(strings.TrimSpace(raw), ""))
+}
+
+func PortalURL() string {
+	u := envClean("FRONTEND_URL")
+	if u == "" {
+		u = envClean("APP_URL")
+	}
+	return strings.TrimRight(u, "/")
+}
 
 func GenerateEmailToken() (string, error) {
 	b := make([]byte, 32)
@@ -44,9 +60,11 @@ func buildVerificationHTML(firstName, verifyLink string) string {
 </html>`, firstName, verifyLink, verifyLink)
 }
 
-func SendVerificationEmail(toEmail, firstName, verifyLink string) error {
-	subject := "Verify Your ALAB FC Account"
-	htmlBody := buildVerificationHTML(firstName, verifyLink)
+func SendEmail(toEmail, subject, htmlBody string) error {
+	toEmail = strings.TrimSpace(toEmail)
+	if toEmail == "" {
+		return errors.New("recipient email is empty")
+	}
 
 	scriptURL := envClean("GOOGLE_SCRIPT_EMAIL_URL")
 	if scriptURL != "" {
@@ -70,6 +88,126 @@ func SendVerificationEmail(toEmail, firstName, verifyLink string) error {
 	}
 
 	return errors.New("email sender not configured: set GOOGLE_SCRIPT_EMAIL_URL in .env")
+}
+
+func SendVerificationEmail(toEmail, firstName, verifyLink string) error {
+	subject := "Verify Your ALAB FC Account"
+	htmlBody := buildVerificationHTML(firstName, verifyLink)
+	return SendEmail(toEmail, subject, htmlBody)
+}
+
+func SendOverdueSOAReminderEmail(toEmail, parentName, playerName, soaNumber, billingPeriod, dueDate string, balance float64) error {
+	if strings.TrimSpace(parentName) == "" {
+		parentName = "Parent / Guardian"
+	}
+	portal := PortalURL()
+	ctaBlock := ""
+	if portal != "" {
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 24px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px; font-size: 14px;">View Statement &amp; Submit Payment</a></div>`, html.EscapeString(portal))
+	}
+
+	subject := fmt.Sprintf("ALAB FC Payment Reminder: Overdue SOA (%s) — %s", soaNumber, playerName)
+	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="font-family: Arial, sans-serif; background-color: #070d1d; color: #ffffff; padding: 28px;">
+  <div style="max-width: 560px; margin: 0 auto; background-color: #0d152a; border: 1px solid #1e3a8a; border-radius: 14px; padding: 28px;">
+    <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: bold;">ALAB FOOTBALL CLUB • BILLING NOTICE</p>
+    <h2 style="margin: 8px 0 12px; color: #ffffff;">Overdue Payment Reminder</h2>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">This is a friendly reminder that the Statement of Account for <strong>%s</strong> is now past its due date. Please settle the remaining balance at your earliest convenience.</p>
+    <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 10px; padding: 16px; margin: 18px 0;">
+      <table style="width: 100%%; border-collapse: collapse; font-size: 13px; color: #e2e8f0;">
+        <tr><td style="padding: 6px 0; color: #94a3b8;">SOA Number</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Player</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Billing Period</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Due Date</td><td style="padding: 6px 0; text-align: right; color: #fca5a5; font-weight: bold;">%s</td></tr>
+        <tr><td style="padding: 10px 0 4px; border-top: 1px solid #1e293b; color: #facc15; font-weight: bold;">Balance Due</td><td style="padding: 10px 0 4px; border-top: 1px solid #1e293b; text-align: right; color: #facc15; font-size: 16px; font-weight: bold;">PHP %.2f</td></tr>
+      </table>
+    </div>
+    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">If you have already settled this payment, please submit your payment reference inside your ALAB FC portal or disregard this notice.</p>
+    %s
+  </div>
+</body>
+</html>`,
+		html.EscapeString(parentName),
+		html.EscapeString(playerName),
+		html.EscapeString(soaNumber),
+		html.EscapeString(playerName),
+		html.EscapeString(billingPeriod),
+		html.EscapeString(dueDate),
+		balance,
+		ctaBlock,
+	)
+
+	return SendEmail(toEmail, subject, htmlBody)
+}
+
+func SendNewTournamentEmail(toEmail, parentName string, childNames []string, title, venue, dateRange string, ageCategories []string, registrationFee float64, description string) error {
+	if strings.TrimSpace(parentName) == "" {
+		parentName = "Parent / Guardian"
+	}
+	cleanVenue := CleanVenueDisplay(venue)
+	if cleanVenue == "" {
+		cleanVenue = "TBA"
+	}
+	catText := "All Divisions"
+	if len(ageCategories) > 0 {
+		catText = strings.Join(ageCategories, ", ")
+	}
+	childrenText := strings.Join(childNames, ", ")
+	feeText := "Free"
+	if registrationFee > 0 {
+		feeText = fmt.Sprintf("PHP %.2f", registrationFee)
+	}
+	descBlock := ""
+	if strings.TrimSpace(description) != "" {
+		descBlock = fmt.Sprintf(`<p style="color: #cbd5e1; font-size: 13px; line-height: 1.6; margin-top: 12px;">%s</p>`, html.EscapeString(strings.TrimSpace(description)))
+	}
+	portal := PortalURL()
+	ctaBlock := ""
+	if portal != "" {
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 24px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
+	}
+
+	subject := fmt.Sprintf("ALAB FC New Tournament: %s (%s)", title, catText)
+	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="font-family: Arial, sans-serif; background-color: #070d1d; color: #ffffff; padding: 28px;">
+  <div style="max-width: 560px; margin: 0 auto; background-color: #0d152a; border: 1px solid #1e3a8a; border-radius: 14px; padding: 28px;">
+    <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: bold;">ALAB FOOTBALL CLUB • TOURNAMENT ANNOUNCEMENT</p>
+    <h2 style="margin: 8px 0 12px; color: #ffffff;">%s</h2>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">A new tournament has been scheduled for your child's age division (<strong>%s</strong>).</p>
+    <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 10px; padding: 16px; margin: 18px 0;">
+      <table style="width: 100%%; border-collapse: collapse; font-size: 13px; color: #e2e8f0;">
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Eligible Player(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold; color: #38bdf8;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Age Group(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Date(s)</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Venue</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Registration Fee</td><td style="padding: 6px 0; text-align: right; color: #facc15; font-weight: bold;">%s</td></tr>
+      </table>
+    </div>
+    %s
+    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5; margin-top: 16px;">Log in to your ALAB FC parent portal to check match schedules and approve parent consent once your child is rostered.</p>
+    %s
+  </div>
+</body>
+</html>`,
+		html.EscapeString(title),
+		html.EscapeString(parentName),
+		html.EscapeString(catText),
+		html.EscapeString(childrenText),
+		html.EscapeString(catText),
+		html.EscapeString(dateRange),
+		html.EscapeString(cleanVenue),
+		html.EscapeString(feeText),
+		descBlock,
+		ctaBlock,
+	)
+
+	return SendEmail(toEmail, subject, htmlBody)
 }
 
 func sendViaGoogleScript(scriptURL, toEmail, subject, htmlBody string) error {

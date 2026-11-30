@@ -89,6 +89,8 @@ func SetupRoutes(app *fiber.App) {
 	api.Put("/soa/settings", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.UpdateSOASettings)
 	api.Get("/soa/compute-preview", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.ComputeSOAPreview)
 	api.Post("/soa/generate-monthly", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.GenerateMonthlySOAs)
+	api.Post("/soa/send-overdue-reminders", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.SendOverdueSOAReminders)
+	api.Post("/cron/overdue-soa-reminders", handlers.CronOverdueSOAReminders)
 	api.Get("/soa/player/:player_id", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetPlayerSOAs)
 	api.Get("/soa/:id", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetSOAByID)
 	api.Post("/soa", middleware.RequireAuth(), middleware.RequireModule(17), handlers.CreateSOA)
@@ -108,6 +110,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Delete("/tournaments/:id", middleware.RequireAuth(), middleware.RequireModule(6), handlers.DeleteTournament)
 	api.Get("/tournaments/:id/matches", handlers.GetTournamentMatches)
 	api.Post("/tournaments/:id/matches", middleware.RequireAuth(), middleware.RequireModule(4), handlers.AddTournamentMatches)
+	api.Post("/tournaments/:id/notify", middleware.RequireAuth(), middleware.RequireModule(4), handlers.NotifyTournamentParents)
 	api.Get("/tournaments/:id/roster", handlers.GetTournamentRoster)
 	api.Post("/tournaments/:id/roster", middleware.RequireAuth(), middleware.RequireModule(7), handlers.AddTournamentRoster)
 }

@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
 
 	"alabapi/database"
 	"alabapi/models"
+	"alabapi/utils"
 
 	"github.com/gofiber/fiber/v2"
 	"gorm.io/gorm"
@@ -322,6 +325,7 @@ func CreateTournament(c *fiber.Ctx) error {
 		StatusID        *int         `json:"status_id"`
 		RegistrationFee float64      `json:"registration_fee"`
 		BannerURL       string       `json:"banner_url"`
+		NotifyParents   *bool        `json:"notify_parents"`
 		Matches         []MatchInput `json:"matches"`
 	}
 
@@ -408,9 +412,206 @@ func CreateTournament(c *fiber.Ctx) error {
 		Preload("Rosters.Player").
 		First(&t, t.TournamentID)
 
+	refMap := getRefMap()
+	notifiedCount := 0
+	shouldNotify := req.NotifyParents == nil || *req.NotifyParents
+	if shouldNotify {
+		notifiedCount = dispatchTournamentAgeGroupEmails(t, refMap)
+	}
+
 	return c.Status(201).JSON(fiber.Map{
-		"message": "Tournament created",
-		"data":    formatTournament(t, getRefMap(), true),
+		"message":                "Tournament created",
+		"notified_parents_count": notifiedCount,
+		"data":                   formatTournament(t, refMap, true),
+	})
+}
+
+type tournamentParentRecipient struct {
+	Email      string
+	ParentName string
+	ChildNames []string
+}
+
+func collectTournamentParentRecipients(t models.Tournament, refMap map[int]string) ([]tournamentParentRecipient, []string) {
+	db := database.Get()
+
+	catSet := make(map[int]bool)
+	catIDs := make([]int, 0)
+	catLabels := make([]string, 0)
+	addCat := func(id int) {
+		if id > 0 && !catSet[id] {
+			catSet[id] = true
+			catIDs = append(catIDs, id)
+			if lbl := strings.TrimSpace(refMap[id]); lbl != "" {
+				catLabels = append(catLabels, lbl)
+			}
+		}
+	}
+	for _, id := range parseModuleIDs(t.AgeCategoryIDs) {
+		addCat(id)
+	}
+	if t.AgeCategoryID != nil {
+		addCat(*t.AgeCategoryID)
+	}
+
+	var players []models.Player
+	pQuery := db.Model(&models.Player{})
+	if len(catIDs) > 0 {
+		pQuery = pQuery.Where("age_category_id IN ?", catIDs)
+	}
+	pQuery.Find(&players)
+	if len(players) == 0 {
+		return nil, catLabels
+	}
+
+	playerIDs := make([]int, 0, len(players))
+	playerNameByID := make(map[int]string, len(players))
+	for _, p := range players {
+		playerIDs = append(playerIDs, p.PlayerID)
+		name := strings.TrimSpace(p.FirstName + " " + p.LastName)
+		if p.AgeCategoryID != nil {
+			if div := strings.TrimSpace(refMap[*p.AgeCategoryID]); div != "" {
+				name = fmt.Sprintf("%s (%s)", name, div)
+			}
+		}
+		playerNameByID[p.PlayerID] = name
+	}
+
+	var links []models.ParentPlayer
+	db.Where("player_id IN ?", playerIDs).Find(&links)
+	if len(links) == 0 {
+		return nil, catLabels
+	}
+
+	parentIDSet := make(map[int]bool)
+	parentIDs := make([]int, 0)
+	for _, l := range links {
+		if !parentIDSet[l.ParentUserID] {
+			parentIDSet[l.ParentUserID] = true
+			parentIDs = append(parentIDs, l.ParentUserID)
+		}
+	}
+
+	var parents []models.User
+	db.Preload("Profile").Where("user_id IN ?", parentIDs).Find(&parents)
+	parentByID := make(map[int]models.User, len(parents))
+	for _, u := range parents {
+		parentByID[u.UserID] = u
+	}
+
+	byEmail := make(map[string]*tournamentParentRecipient)
+	childSeenByEmail := make(map[string]map[string]bool)
+	order := make([]string, 0)
+
+	for _, l := range links {
+		u, ok := parentByID[l.ParentUserID]
+		if !ok {
+			continue
+		}
+		email := strings.TrimSpace(u.Email)
+		if email == "" {
+			continue
+		}
+		key := strings.ToLower(email)
+		rec, exists := byEmail[key]
+		if !exists {
+			pName := u.Username
+			if u.Profile != nil {
+				if n := strings.TrimSpace(u.Profile.FirstName + " " + u.Profile.LastName); n != "" {
+					pName = n
+				}
+			}
+			rec = &tournamentParentRecipient{
+				Email:      email,
+				ParentName: pName,
+				ChildNames: make([]string, 0),
+			}
+			byEmail[key] = rec
+			childSeenByEmail[key] = make(map[string]bool)
+			order = append(order, key)
+		}
+		if cName := playerNameByID[l.PlayerID]; cName != "" && !childSeenByEmail[key][cName] {
+			childSeenByEmail[key][cName] = true
+			rec.ChildNames = append(rec.ChildNames, cName)
+		}
+	}
+
+	recipients := make([]tournamentParentRecipient, 0, len(order))
+	for _, k := range order {
+		recipients = append(recipients, *byEmail[k])
+	}
+	return recipients, catLabels
+}
+
+func formatTournamentDateRange(startDate string, endDate *string) string {
+	s := strings.TrimSpace(startDate)
+	if len(s) >= 10 {
+		s = s[:10]
+	}
+	if endDate != nil {
+		e := strings.TrimSpace(*endDate)
+		if len(e) >= 10 {
+			e = e[:10]
+		}
+		if e != "" && e != s {
+			return s + " to " + e
+		}
+	}
+	return s
+}
+
+func dispatchTournamentAgeGroupEmails(t models.Tournament, refMap map[int]string) int {
+	recipients, catLabels := collectTournamentParentRecipients(t, refMap)
+	if len(recipients) == 0 {
+		return 0
+	}
+
+	dateRange := formatTournamentDateRange(t.StartDate, t.EndDate)
+	go func() {
+		sent, failed := 0, 0
+		for _, r := range recipients {
+			if err := utils.SendNewTournamentEmail(
+				r.Email,
+				r.ParentName,
+				r.ChildNames,
+				t.Title,
+				t.Venue,
+				dateRange,
+				catLabels,
+				t.RegistrationFee,
+				t.Description,
+			); err != nil {
+				failed++
+				log.Printf("[EMAIL] Tournament #%d notify failed for %s: %v", t.TournamentID, r.Email, err)
+			} else {
+				sent++
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		log.Printf("[EMAIL] Tournament #%d (%s) notifications finished: sent=%d failed=%d", t.TournamentID, t.Title, sent, failed)
+	}()
+
+	return len(recipients)
+}
+
+func NotifyTournamentParents(c *fiber.Ctx) error {
+	db := database.Get()
+	var t models.Tournament
+	if err := db.First(&t, c.Params("id")).Error; err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Tournament not found"})
+	}
+
+	count := dispatchTournamentAgeGroupEmails(t, getRefMap())
+	if count == 0 {
+		return c.JSON(fiber.Map{
+			"message":                "No linked parent emails found for this tournament's age group(s).",
+			"notified_parents_count": 0,
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"message":                fmt.Sprintf("Sending tournament announcement email to %d parent(s).", count),
+		"notified_parents_count": count,
 	})
 }
 

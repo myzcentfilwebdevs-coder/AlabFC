@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"alabapi/database"
+	"alabapi/handlers"
 	"alabapi/routes"
 
 	"github.com/gofiber/fiber/v2"
@@ -33,6 +34,7 @@ func main() {
 	app.Use(logger.New())
 
 	routes.SetupRoutes(app)
+	handlers.StartOverdueSOAReminderScheduler()
 
 	port := os.Getenv("PORT")
 	if port == "" {

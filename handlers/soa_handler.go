@@ -729,6 +729,10 @@ func GetSOAs(c *fiber.Ctx) error {
 		}
 	}
 
+	if roleID == models.RefRoleAdmin {
+		TriggerOverdueSOARemindersAsync()
+	}
+
 	var soas []models.StatementOfAccount
 	query.Order("due_date DESC, soa_id DESC").Find(&soas)
 
