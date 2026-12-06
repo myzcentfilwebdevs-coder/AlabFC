@@ -326,6 +326,8 @@ func CreateTournament(c *fiber.Ctx) error {
 		RegistrationFee float64      `json:"registration_fee"`
 		BannerURL       string       `json:"banner_url"`
 		NotifyParents   *bool        `json:"notify_parents"`
+		RosterPlayerIDs []int        `json:"roster_player_ids"`
+		RosterRemarks   string       `json:"roster_remarks"`
 		Matches         []MatchInput `json:"matches"`
 	}
 
@@ -405,6 +407,28 @@ func CreateTournament(c *fiber.Ctx) error {
 		})
 	}
 
+	rosterSeen := make(map[int]bool)
+	addedRosterIDs := make([]int, 0, len(req.RosterPlayerIDs))
+	rosterNote := strings.TrimSpace(req.RosterRemarks)
+	if rosterNote == "" {
+		rosterNote = "Confirmed lineup"
+	}
+	for _, pid := range req.RosterPlayerIDs {
+		if pid <= 0 || rosterSeen[pid] {
+			continue
+		}
+		rosterSeen[pid] = true
+		entry := models.TournamentRoster{
+			TournamentID:  t.TournamentID,
+			PlayerID:      pid,
+			ParentConsent: false,
+			Remarks:       rosterNote,
+		}
+		if err := db.Create(&entry).Error; err == nil {
+			addedRosterIDs = append(addedRosterIDs, pid)
+		}
+	}
+
 	db.Preload("Status").
 		Preload("Matches", func(tx *gorm.DB) *gorm.DB {
 			return tx.Preload("AgeCategory").Preload("Status").Order("match_date ASC, match_time ASC, match_id ASC")
@@ -415,12 +439,13 @@ func CreateTournament(c *fiber.Ctx) error {
 	refMap := getRefMap()
 	notifiedCount := 0
 	shouldNotify := req.NotifyParents == nil || *req.NotifyParents
-	if shouldNotify {
-		notifiedCount = dispatchTournamentAgeGroupEmails(t, refMap)
+	if shouldNotify && len(addedRosterIDs) > 0 {
+		notifiedCount = dispatchTournamentLineupEmails(t, addedRosterIDs, refMap)
 	}
 
 	return c.Status(201).JSON(fiber.Map{
 		"message":                "Tournament created",
+		"roster_added":           len(addedRosterIDs),
 		"notified_parents_count": notifiedCount,
 		"data":                   formatTournament(t, refMap, true),
 	})
@@ -432,42 +457,42 @@ type tournamentParentRecipient struct {
 	ChildNames []string
 }
 
-func collectTournamentParentRecipients(t models.Tournament, refMap map[int]string) ([]tournamentParentRecipient, []string) {
-	db := database.Get()
-
-	catSet := make(map[int]bool)
-	catIDs := make([]int, 0)
-	catLabels := make([]string, 0)
-	addCat := func(id int) {
-		if id > 0 && !catSet[id] {
-			catSet[id] = true
-			catIDs = append(catIDs, id)
+func getTournamentCategoryLabels(t models.Tournament, refMap map[int]string) []string {
+	seen := make(map[int]bool)
+	labels := make([]string, 0)
+	add := func(id int) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
 			if lbl := strings.TrimSpace(refMap[id]); lbl != "" {
-				catLabels = append(catLabels, lbl)
+				labels = append(labels, lbl)
 			}
 		}
 	}
 	for _, id := range parseModuleIDs(t.AgeCategoryIDs) {
-		addCat(id)
+		add(id)
 	}
 	if t.AgeCategoryID != nil {
-		addCat(*t.AgeCategoryID)
+		add(*t.AgeCategoryID)
 	}
+	return labels
+}
+
+func collectParentRecipientsForPlayerIDs(playerIDs []int, refMap map[int]string) []tournamentParentRecipient {
+	if len(playerIDs) == 0 {
+		return nil
+	}
+	db := database.Get()
 
 	var players []models.Player
-	pQuery := db.Model(&models.Player{})
-	if len(catIDs) > 0 {
-		pQuery = pQuery.Where("age_category_id IN ?", catIDs)
-	}
-	pQuery.Find(&players)
+	db.Where("player_id IN ?", playerIDs).Find(&players)
 	if len(players) == 0 {
-		return nil, catLabels
+		return nil
 	}
 
-	playerIDs := make([]int, 0, len(players))
+	validIDs := make([]int, 0, len(players))
 	playerNameByID := make(map[int]string, len(players))
 	for _, p := range players {
-		playerIDs = append(playerIDs, p.PlayerID)
+		validIDs = append(validIDs, p.PlayerID)
 		name := strings.TrimSpace(p.FirstName + " " + p.LastName)
 		if p.AgeCategoryID != nil {
 			if div := strings.TrimSpace(refMap[*p.AgeCategoryID]); div != "" {
@@ -478,9 +503,9 @@ func collectTournamentParentRecipients(t models.Tournament, refMap map[int]strin
 	}
 
 	var links []models.ParentPlayer
-	db.Where("player_id IN ?", playerIDs).Find(&links)
+	db.Where("player_id IN ?", validIDs).Find(&links)
 	if len(links) == 0 {
-		return nil, catLabels
+		return nil
 	}
 
 	parentIDSet := make(map[int]bool)
@@ -540,7 +565,7 @@ func collectTournamentParentRecipients(t models.Tournament, refMap map[int]strin
 	for _, k := range order {
 		recipients = append(recipients, *byEmail[k])
 	}
-	return recipients, catLabels
+	return recipients
 }
 
 func formatTournamentDateRange(startDate string, endDate *string) string {
@@ -560,12 +585,13 @@ func formatTournamentDateRange(startDate string, endDate *string) string {
 	return s
 }
 
-func dispatchTournamentAgeGroupEmails(t models.Tournament, refMap map[int]string) int {
-	recipients, catLabels := collectTournamentParentRecipients(t, refMap)
+func dispatchTournamentLineupEmails(t models.Tournament, lineupPlayerIDs []int, refMap map[int]string) int {
+	recipients := collectParentRecipientsForPlayerIDs(lineupPlayerIDs, refMap)
 	if len(recipients) == 0 {
 		return 0
 	}
 
+	catLabels := getTournamentCategoryLabels(t, refMap)
 	dateRange := formatTournamentDateRange(t.StartDate, t.EndDate)
 	go func() {
 		sent, failed := 0, 0
@@ -582,13 +608,13 @@ func dispatchTournamentAgeGroupEmails(t models.Tournament, refMap map[int]string
 				t.Description,
 			); err != nil {
 				failed++
-				log.Printf("[EMAIL] Tournament #%d notify failed for %s: %v", t.TournamentID, r.Email, err)
+				log.Printf("[EMAIL] Tournament #%d lineup notify failed for %s: %v", t.TournamentID, r.Email, err)
 			} else {
 				sent++
 			}
 			time.Sleep(150 * time.Millisecond)
 		}
-		log.Printf("[EMAIL] Tournament #%d (%s) notifications finished: sent=%d failed=%d", t.TournamentID, t.Title, sent, failed)
+		log.Printf("[EMAIL] Tournament #%d (%s) lineup notifications finished: sent=%d failed=%d", t.TournamentID, t.Title, sent, failed)
 	}()
 
 	return len(recipients)
@@ -601,16 +627,28 @@ func NotifyTournamentParents(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "Tournament not found"})
 	}
 
-	count := dispatchTournamentAgeGroupEmails(t, getRefMap())
+	var rosterIDs []int
+	db.Model(&models.TournamentRoster{}).
+		Where("tournament_id = ?", t.TournamentID).
+		Pluck("player_id", &rosterIDs)
+
+	if len(rosterIDs) == 0 {
+		return c.JSON(fiber.Map{
+			"message":                "No players in the official lineup yet. Add players to the lineup first.",
+			"notified_parents_count": 0,
+		})
+	}
+
+	count := dispatchTournamentLineupEmails(t, rosterIDs, getRefMap())
 	if count == 0 {
 		return c.JSON(fiber.Map{
-			"message":                "No linked parent emails found for this tournament's age group(s).",
+			"message":                "No linked parent emails found for players in this tournament's lineup.",
 			"notified_parents_count": 0,
 		})
 	}
 
 	return c.JSON(fiber.Map{
-		"message":                fmt.Sprintf("Sending tournament announcement email to %d parent(s).", count),
+		"message":                fmt.Sprintf("Sending lineup email notification to %d parent(s).", count),
 		"notified_parents_count": count,
 	})
 }
@@ -978,6 +1016,7 @@ func AddTournamentRoster(c *fiber.Ctx) error {
 		PlayerUserIDs []int    `json:"player_user_ids"`
 		PlayerNames   []string `json:"player_names"`
 		Remarks       string   `json:"remarks"`
+		NotifyParents *bool    `json:"notify_parents"`
 	}
 
 	if err := c.BodyParser(&req); err != nil {
@@ -1012,7 +1051,7 @@ func AddTournamentRoster(c *fiber.Ctx) error {
 	}
 
 	db := database.Get()
-	added := 0
+	newlyAddedIDs := make([]int, 0, len(playerIDs))
 	for _, pid := range playerIDs {
 		var existing models.TournamentRoster
 		if err := db.Where("tournament_id = ? AND player_id = ?", tournamentID, pid).First(&existing).Error; err == nil {
@@ -1025,13 +1064,23 @@ func AddTournamentRoster(c *fiber.Ctx) error {
 			Remarks:       strings.TrimSpace(req.Remarks),
 		}
 		if err := db.Create(&roster).Error; err == nil {
-			added++
+			newlyAddedIDs = append(newlyAddedIDs, pid)
+		}
+	}
+
+	notifiedCount := 0
+	shouldNotify := req.NotifyParents == nil || *req.NotifyParents
+	if shouldNotify && len(newlyAddedIDs) > 0 {
+		var t models.Tournament
+		if err := db.First(&t, tournamentID).Error; err == nil {
+			notifiedCount = dispatchTournamentLineupEmails(t, newlyAddedIDs, getRefMap())
 		}
 	}
 
 	return c.Status(201).JSON(fiber.Map{
-		"message": "Player(s) added to tournament roster",
-		"added":   added,
+		"message":                "Player(s) added to tournament roster",
+		"added":                  len(newlyAddedIDs),
+		"notified_parents_count": notifiedCount,
 	})
 }
 

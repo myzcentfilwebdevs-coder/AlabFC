@@ -170,19 +170,19 @@ func SendNewTournamentEmail(toEmail, parentName string, childNames []string, tit
 		ctaBlock = fmt.Sprintf(`<div style="margin-top: 24px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
 	}
 
-	subject := fmt.Sprintf("ALAB FC New Tournament: %s (%s)", title, catText)
+	subject := fmt.Sprintf("ALAB FC Tournament Lineup: %s (%s)", title, catText)
 	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
 <html>
 <head><meta charset="UTF-8"></head>
 <body style="font-family: Arial, sans-serif; background-color: #070d1d; color: #ffffff; padding: 28px;">
   <div style="max-width: 560px; margin: 0 auto; background-color: #0d152a; border: 1px solid #1e3a8a; border-radius: 14px; padding: 28px;">
-    <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: bold;">ALAB FOOTBALL CLUB • TOURNAMENT ANNOUNCEMENT</p>
+    <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: bold;">ALAB FOOTBALL CLUB • OFFICIAL TOURNAMENT LINEUP</p>
     <h2 style="margin: 8px 0 12px; color: #ffffff;">%s</h2>
     <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
-    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">A new tournament has been scheduled for your child's age division (<strong>%s</strong>).</p>
+    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Your child has been included in the official ALAB FC lineup for this tournament (<strong>%s</strong>).</p>
     <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 10px; padding: 16px; margin: 18px 0;">
       <table style="width: 100%%; border-collapse: collapse; font-size: 13px; color: #e2e8f0;">
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Eligible Player(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold; color: #38bdf8;">%s</td></tr>
+        <tr><td style="padding: 6px 0; color: #94a3b8;">Selected Lineup Player(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold; color: #38bdf8;">%s</td></tr>
         <tr><td style="padding: 6px 0; color: #94a3b8;">Age Group(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
         <tr><td style="padding: 6px 0; color: #94a3b8;">Date(s)</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
         <tr><td style="padding: 6px 0; color: #94a3b8;">Venue</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
@@ -190,7 +190,7 @@ func SendNewTournamentEmail(toEmail, parentName string, childNames []string, tit
       </table>
     </div>
     %s
-    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5; margin-top: 16px;">Log in to your ALAB FC parent portal to check match schedules and approve parent consent once your child is rostered.</p>
+    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5; margin-top: 16px;">Log in to your ALAB FC parent portal to view match schedules and approve Parent Consent for your child's lineup slot.</p>
     %s
   </div>
 </body>
