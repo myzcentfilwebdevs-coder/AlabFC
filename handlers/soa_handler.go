@@ -334,6 +334,7 @@ func computePlayerMonthlySOA(player models.Player, monthISO, periodLabel, defaul
 		Select("tournaments.tournament_id, tournaments.title, TO_CHAR(tournaments.start_date, 'YYYY-MM-DD') AS start_date, tournaments.registration_fee, tournament_rosters.parent_consent").
 		Joins("JOIN tournaments ON tournaments.tournament_id = tournament_rosters.tournament_id").
 		Where("tournament_rosters.player_id = ?", player.PlayerID).
+		Where("NOT (tournament_rosters.parent_consent = FALSE AND LOWER(COALESCE(tournament_rosters.remarks, '')) LIKE '%declined%')").
 		Where("tournaments.registration_fee > 0").
 		Where("COALESCE(tournaments.status_id, 0) != ?", models.RefTournamentCancelled).
 		Where("TO_CHAR(tournaments.start_date, 'YYYY-MM') = ?", monthISO).

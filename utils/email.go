@@ -196,7 +196,13 @@ func SendOverdueSOAReminderEmail(toEmail, parentName, playerName, soaNumber, bil
 	return SendEmail(toEmail, subject, buildEmailShell(subject, inner))
 }
 
-func SendNewTournamentEmail(toEmail, parentName string, childNames []string, title, venue, dateRange string, ageCategories []string, registrationFee float64, description string) error {
+type TournamentLineupChildAction struct {
+	PlayerLabel string
+	ConfirmURL  string
+	DeclineURL  string
+}
+
+func SendNewTournamentEmail(toEmail, parentName string, lineupActions []TournamentLineupChildAction, title, venue, dateRange string, ageCategories []string, registrationFee float64, description string) error {
 	if strings.TrimSpace(parentName) == "" {
 		parentName = "Parent / Guardian"
 	}
@@ -212,6 +218,13 @@ func SendNewTournamentEmail(toEmail, parentName string, childNames []string, tit
 		cats = []string{"All Divisions"}
 	}
 
+	childNames := make([]string, 0, len(lineupActions))
+	for _, a := range lineupActions {
+		if strings.TrimSpace(a.PlayerLabel) != "" {
+			childNames = append(childNames, a.PlayerLabel)
+		}
+	}
+
 	feeText := "Free"
 	if registrationFee > 0 {
 		feeText = fmt.Sprintf("PHP %.2f", registrationFee)
@@ -220,10 +233,41 @@ func SendNewTournamentEmail(toEmail, parentName string, childNames []string, tit
 	if strings.TrimSpace(description) != "" {
 		descBlock = fmt.Sprintf(`<p style="margin: 14px 0 0; color: #cbd5e1; font-size: 13px; line-height: 1.6;">%s</p>`, html.EscapeString(strings.TrimSpace(description)))
 	}
+
+	var actionCards strings.Builder
+	if len(lineupActions) > 0 {
+		actionCards.WriteString(`<div style="margin: 18px 0 4px;">
+  <div style="font-size: 11px; letter-spacing: 0.8px; text-transform: uppercase; color: #38bdf8; font-weight: 700; margin-bottom: 10px;">Confirm Participation (1-Tap Response)</div>`)
+		for _, act := range lineupActions {
+			if act.ConfirmURL == "" && act.DeclineURL == "" {
+				continue
+			}
+			actionCards.WriteString(fmt.Sprintf(`
+  <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 14px; margin-bottom: 10px;">
+    <div style="font-size: 14px; font-weight: 700; color: #ffffff; margin-bottom: 10px; word-break: normal; overflow-wrap: break-word;">%s</div>
+    <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0">
+      <tr>
+        <td style="padding: 0 6px 0 0; width: 50%%;">
+          <a href="%s" style="display: block; text-align: center; background-color: #16a34a; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 10px; border-radius: 9px; white-space: nowrap;">&#10003; Confirm</a>
+        </td>
+        <td style="padding: 0 0 0 6px; width: 50%%;">
+          <a href="%s" style="display: block; text-align: center; background-color: #dc2626; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 10px; border-radius: 9px; white-space: nowrap;">&#10005; Decline</a>
+        </td>
+      </tr>
+    </table>
+  </div>`,
+				html.EscapeString(act.PlayerLabel),
+				html.EscapeString(act.ConfirmURL),
+				html.EscapeString(act.DeclineURL),
+			))
+		}
+		actionCards.WriteString(`</div>`)
+	}
+
 	portal := PortalURL()
 	ctaBlock := ""
 	if portal != "" {
-		ctaBlock = fmt.Sprintf(`<div style="margin-top: 22px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 18px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #1d4ed8; color: #ffffff; text-decoration: none; font-weight: 700; padding: 11px 22px; border-radius: 9px; font-size: 13px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
 	}
 
 	playersHTML := buildBadgePills(childNames, "#0c2d5c", "#38bdf8", "#7dd3fc")
@@ -243,16 +287,18 @@ func SendNewTournamentEmail(toEmail, parentName string, childNames []string, tit
 <p style="margin: 0; font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #38bdf8; font-weight: 700;">ALAB FOOTBALL CLUB &bull; OFFICIAL TOURNAMENT LINEUP</p>
 <h2 style="margin: 8px 0 12px; font-size: 20px; line-height: 1.3; color: #ffffff;">%s</h2>
 <p style="margin: 0 0 10px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
-<p style="margin: 0 0 18px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Your child has been included in the official ALAB FC lineup for this tournament.</p>
+<p style="margin: 0 0 16px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Your child has been included in the official ALAB FC lineup for this tournament. Tap <strong>Confirm</strong> or <strong>Decline</strong> below to update their lineup consent immediately.</p>
 <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 16px 0;">
   %s
 </div>
 %s
-<p style="margin: 14px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.6;">Log in to your ALAB FC parent portal to view match schedules and approve Parent Consent for your child's lineup slot.</p>
+%s
+<p style="margin: 14px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.6;">Your response automatically updates inside the ALAB FC portal. You can also view match schedules or change your response anytime in the portal.</p>
 %s`,
 		html.EscapeString(title),
 		html.EscapeString(parentName),
 		fieldsHTML,
+		actionCards.String(),
 		descBlock,
 		ctaBlock,
 	)

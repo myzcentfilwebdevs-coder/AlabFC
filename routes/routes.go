@@ -103,6 +103,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/tournaments", middleware.RequireAuth(), middleware.RequireModule(4), handlers.CreateTournament)
 	api.Put("/tournaments/matches/:match_id", middleware.RequireAuth(), middleware.RequireModule(5), handlers.UpdateTournamentMatch)
 	api.Delete("/tournaments/matches/:match_id", middleware.RequireAuth(), middleware.RequireModule(5), handlers.DeleteTournamentMatch)
+	api.Get("/tournaments/roster/email-consent", handlers.HandleEmailRosterConsent)
 	api.Patch("/tournaments/roster/:roster_id/consent", middleware.RequireAuth(), middleware.RequireModule(8), handlers.UpdateParentConsent)
 	api.Delete("/tournaments/roster/:roster_id", middleware.RequireAuth(), middleware.RequireModule(7), handlers.RemoveTournamentRoster)
 	api.Get("/tournaments/:id", handlers.GetTournamentByID)

@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -101,4 +103,63 @@ func ParseJWT(tokenStr string) (*JWTClaims, error) {
 	}
 
 	return &claims, nil
+}
+
+
+func GenerateRosterConsentToken(rosterID, parentUserID int, action string) string {
+	act := strings.ToLower(strings.TrimSpace(action))
+	if act != "approve" && act != "decline" {
+		act = "approve"
+	}
+	exp := time.Now().Add(30 * 24 * time.Hour).Unix()
+	payload := fmt.Sprintf("%d:%d:%s:%d", rosterID, parentUserID, act, exp)
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(payload))
+
+	mac := hmac.New(sha256.New, getJWTSecret())
+	mac.Write([]byte("roster-consent:" + encoded))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encoded + "." + sig
+}
+
+func ParseRosterConsentToken(token string) (int, int, string, error) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 2 {
+		return 0, 0, "", errors.New("invalid consent token")
+	}
+
+	mac := hmac.New(sha256.New, getJWTSecret())
+	mac.Write([]byte("roster-consent:" + parts[0]))
+	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[1]), []byte(expectedSig)) {
+		return 0, 0, "", errors.New("invalid consent token signature")
+	}
+
+	rawBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return 0, 0, "", errors.New("malformed consent token")
+	}
+
+	fields := strings.Split(string(rawBytes), ":")
+	if len(fields) != 4 {
+		return 0, 0, "", errors.New("invalid consent payload")
+	}
+
+	rosterID, err := strconv.Atoi(fields[0])
+	if err != nil || rosterID <= 0 {
+		return 0, 0, "", errors.New("invalid roster_id in token")
+	}
+	parentUserID, err := strconv.Atoi(fields[1])
+	if err != nil || parentUserID <= 0 {
+		return 0, 0, "", errors.New("invalid parent_user_id in token")
+	}
+	action := fields[2]
+	if action != "approve" && action != "decline" {
+		return 0, 0, "", errors.New("invalid action in token")
+	}
+	exp, err := strconv.ParseInt(fields[3], 10, 64)
+	if err != nil || time.Now().Unix() > exp {
+		return 0, 0, "", errors.New("consent link has expired")
+	}
+
+	return rosterID, parentUserID, action, nil
 }

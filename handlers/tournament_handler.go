@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"html"
 	"log"
 	"strconv"
 	"strings"
@@ -440,7 +441,7 @@ func CreateTournament(c *fiber.Ctx) error {
 	notifiedCount := 0
 	shouldNotify := req.NotifyParents == nil || *req.NotifyParents
 	if shouldNotify && len(addedRosterIDs) > 0 {
-		notifiedCount = dispatchTournamentLineupEmails(t, addedRosterIDs, refMap)
+		notifiedCount = dispatchTournamentLineupEmails(t, addedRosterIDs, refMap, resolveAppBaseURL(c))
 	}
 
 	return c.Status(201).JSON(fiber.Map{
@@ -451,10 +452,16 @@ func CreateTournament(c *fiber.Ctx) error {
 	})
 }
 
+type tournamentParentChild struct {
+	RosterID    int
+	PlayerLabel string
+}
+
 type tournamentParentRecipient struct {
-	Email      string
-	ParentName string
-	ChildNames []string
+	ParentUserID int
+	Email        string
+	ParentName   string
+	Children     []tournamentParentChild
 }
 
 func getTournamentCategoryLabels(t models.Tournament, refMap map[int]string) []string {
@@ -477,11 +484,18 @@ func getTournamentCategoryLabels(t models.Tournament, refMap map[int]string) []s
 	return labels
 }
 
-func collectParentRecipientsForPlayerIDs(playerIDs []int, refMap map[int]string) []tournamentParentRecipient {
+func collectParentRecipientsForPlayerIDs(tournamentID int, playerIDs []int, refMap map[int]string) []tournamentParentRecipient {
 	if len(playerIDs) == 0 {
 		return nil
 	}
 	db := database.Get()
+
+	var rosters []models.TournamentRoster
+	db.Where("tournament_id = ? AND player_id IN ?", tournamentID, playerIDs).Find(&rosters)
+	rosterIDByPlayer := make(map[int]int, len(rosters))
+	for _, r := range rosters {
+		rosterIDByPlayer[r.PlayerID] = r.RosterID
+	}
 
 	var players []models.Player
 	db.Where("player_id IN ?", playerIDs).Find(&players)
@@ -525,7 +539,7 @@ func collectParentRecipientsForPlayerIDs(playerIDs []int, refMap map[int]string)
 	}
 
 	byEmail := make(map[string]*tournamentParentRecipient)
-	childSeenByEmail := make(map[string]map[string]bool)
+	childSeenByEmail := make(map[string]map[int]bool)
 	order := make([]string, 0)
 
 	for _, l := range links {
@@ -547,17 +561,21 @@ func collectParentRecipientsForPlayerIDs(playerIDs []int, refMap map[int]string)
 				}
 			}
 			rec = &tournamentParentRecipient{
-				Email:      email,
-				ParentName: pName,
-				ChildNames: make([]string, 0),
+				ParentUserID: u.UserID,
+				Email:        email,
+				ParentName:   pName,
+				Children:     make([]tournamentParentChild, 0),
 			}
 			byEmail[key] = rec
-			childSeenByEmail[key] = make(map[string]bool)
+			childSeenByEmail[key] = make(map[int]bool)
 			order = append(order, key)
 		}
-		if cName := playerNameByID[l.PlayerID]; cName != "" && !childSeenByEmail[key][cName] {
-			childSeenByEmail[key][cName] = true
-			rec.ChildNames = append(rec.ChildNames, cName)
+		if cName := playerNameByID[l.PlayerID]; cName != "" && !childSeenByEmail[key][l.PlayerID] {
+			childSeenByEmail[key][l.PlayerID] = true
+			rec.Children = append(rec.Children, tournamentParentChild{
+				RosterID:    rosterIDByPlayer[l.PlayerID],
+				PlayerLabel: cName,
+			})
 		}
 	}
 
@@ -585,21 +603,39 @@ func formatTournamentDateRange(startDate string, endDate *string) string {
 	return s
 }
 
-func dispatchTournamentLineupEmails(t models.Tournament, lineupPlayerIDs []int, refMap map[int]string) int {
-	recipients := collectParentRecipientsForPlayerIDs(lineupPlayerIDs, refMap)
+func dispatchTournamentLineupEmails(t models.Tournament, lineupPlayerIDs []int, refMap map[int]string, appBaseURL string) int {
+	recipients := collectParentRecipientsForPlayerIDs(t.TournamentID, lineupPlayerIDs, refMap)
 	if len(recipients) == 0 {
 		return 0
 	}
 
+	baseURL := strings.TrimRight(strings.TrimSpace(appBaseURL), "/")
 	catLabels := getTournamentCategoryLabels(t, refMap)
 	dateRange := formatTournamentDateRange(t.StartDate, t.EndDate)
+
 	go func() {
 		sent, failed := 0, 0
 		for _, r := range recipients {
+			actions := make([]utils.TournamentLineupChildAction, 0, len(r.Children))
+			for _, ch := range r.Children {
+				confirmURL, declineURL := "", ""
+				if baseURL != "" && ch.RosterID > 0 && r.ParentUserID > 0 {
+					approveTok := utils.GenerateRosterConsentToken(ch.RosterID, r.ParentUserID, "approve")
+					declineTok := utils.GenerateRosterConsentToken(ch.RosterID, r.ParentUserID, "decline")
+					confirmURL = baseURL + "/api/tournaments/roster/email-consent?token=" + approveTok
+					declineURL = baseURL + "/api/tournaments/roster/email-consent?token=" + declineTok
+				}
+				actions = append(actions, utils.TournamentLineupChildAction{
+					PlayerLabel: ch.PlayerLabel,
+					ConfirmURL:  confirmURL,
+					DeclineURL:  declineURL,
+				})
+			}
+
 			if err := utils.SendNewTournamentEmail(
 				r.Email,
 				r.ParentName,
-				r.ChildNames,
+				actions,
 				t.Title,
 				t.Venue,
 				dateRange,
@@ -639,7 +675,7 @@ func NotifyTournamentParents(c *fiber.Ctx) error {
 		})
 	}
 
-	count := dispatchTournamentLineupEmails(t, rosterIDs, getRefMap())
+	count := dispatchTournamentLineupEmails(t, rosterIDs, getRefMap(), resolveAppBaseURL(c))
 	if count == 0 {
 		return c.JSON(fiber.Map{
 			"message":                "No linked parent emails found for players in this tournament's lineup.",
@@ -651,6 +687,168 @@ func NotifyTournamentParents(c *fiber.Ctx) error {
 		"message":                fmt.Sprintf("Sending lineup email notification to %d parent(s).", count),
 		"notified_parents_count": count,
 	})
+}
+
+func renderConsentResultPage(c *fiber.Ctx, statusCode int, ok bool, badge, heading, body, switchURL, switchLabel string) error {
+	c.Set("Content-Type", "text/html; charset=utf-8")
+	accent := "#22c55e"
+	badgeBg := "#052e16"
+	badgeText := "#4ade80"
+	if !ok {
+		accent = "#ef4444"
+		badgeBg = "#450a0a"
+		badgeText = "#f87171"
+	}
+
+	switchBlock := ""
+	if switchURL != "" && switchLabel != "" {
+		switchBlock = fmt.Sprintf(`<p style="margin: 18px 0 0; font-size: 13px; color: #94a3b8;">Changed your mind? <a href="%s" style="color: #38bdf8; font-weight: 700; text-decoration: underline;">%s</a></p>`, html.EscapeString(switchURL), html.EscapeString(switchLabel))
+	}
+
+	portalBlock := ""
+	if portal := utils.PortalURL(); portal != "" {
+		portalBlock = fmt.Sprintf(`<div style="margin-top: 22px;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
+	}
+
+	page := fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ALAB FC — %s</title>
+</head>
+<body style="margin: 0; padding: 16px; min-height: 100vh; box-sizing: border-box; background-color: #070d1d; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; display: flex; align-items: center; justify-content: center;">
+  <div style="width: 100%%; max-width: 480px; background-color: #0d152a; border: 1px solid %s; border-radius: 16px; padding: 28px 22px; text-align: center; box-sizing: border-box;">
+    <p style="margin: 0 0 12px; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: 700;">ALAB FOOTBALL CLUB</p>
+    <span style="display: inline-block; background-color: %s; border: 1px solid %s; color: %s; font-size: 12px; font-weight: 700; padding: 5px 14px; border-radius: 999px; margin-bottom: 14px;">%s</span>
+    <h2 style="margin: 0 0 10px; font-size: 20px; line-height: 1.3; color: #ffffff;">%s</h2>
+    <div style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">%s</div>
+    %s
+    %s
+  </div>
+</body>
+</html>`,
+		html.EscapeString(heading),
+		accent,
+		badgeBg, accent, badgeText, html.EscapeString(badge),
+		html.EscapeString(heading),
+		body,
+		switchBlock,
+		portalBlock,
+	)
+
+	return c.Status(statusCode).SendString(page)
+}
+
+func HandleEmailRosterConsent(c *fiber.Ctx) error {
+	token := strings.TrimSpace(c.Query("token"))
+	rosterID, parentUserID, action, err := utils.ParseRosterConsentToken(token)
+	if err != nil {
+		return renderConsentResultPage(
+			c, 400, false,
+			"Invalid Link",
+			"Consent Link Expired or Invalid",
+			"This tournament consent link is invalid or has expired. Please log in to the ALAB FC portal to update your response.",
+			"", "",
+		)
+	}
+
+	db := database.Get()
+	var roster models.TournamentRoster
+	if err := db.Preload("Player").First(&roster, rosterID).Error; err != nil {
+		return renderConsentResultPage(
+			c, 404, false,
+			"Not Found",
+			"Lineup Entry Not Found",
+			"This player may have been removed from the tournament lineup, or the tournament was deleted.",
+			"", "",
+		)
+	}
+
+	var linkCount int64
+	db.Model(&models.ParentPlayer{}).
+		Where("parent_user_id = ? AND player_id = ?", parentUserID, roster.PlayerID).
+		Count(&linkCount)
+	if linkCount == 0 {
+		return renderConsentResultPage(
+			c, 403, false,
+			"Unauthorized",
+			"Permission Denied",
+			"Your account is not linked to this player.",
+			"", "",
+		)
+	}
+
+	var tournament models.Tournament
+	db.First(&tournament, roster.TournamentID)
+
+	approved := action == "approve"
+	roster.ParentConsent = approved
+	if approved {
+		roster.Remarks = "Approved via email"
+	} else {
+		roster.Remarks = "Declined via email"
+	}
+	db.Save(&roster)
+
+	playerName := fmt.Sprintf("Player #%d", roster.PlayerID)
+	if roster.Player != nil {
+		if n := strings.TrimSpace(roster.Player.FirstName + " " + roster.Player.LastName); n != "" {
+			playerName = n
+		}
+	}
+	tourTitle := tournament.Title
+	if strings.TrimSpace(tourTitle) == "" {
+		tourTitle = fmt.Sprintf("Tournament #%d", roster.TournamentID)
+	}
+	cleanVenue := utils.CleanVenueDisplay(tournament.Venue)
+	dateRange := formatTournamentDateRange(tournament.StartDate, tournament.EndDate)
+
+	baseURL := resolveAppBaseURL(c)
+	oppositeAction := "decline"
+	oppositeLabel := "Decline instead"
+	if !approved {
+		oppositeAction = "approve"
+		oppositeLabel = "Confirm participation instead"
+	}
+	switchURL := baseURL + "/api/tournaments/roster/email-consent?token=" +
+		utils.GenerateRosterConsentToken(roster.RosterID, parentUserID, oppositeAction)
+
+	detailsHTML := fmt.Sprintf(
+		`<p style="margin: 0 0 14px;"><strong>%s</strong> has been marked as <strong>%s</strong> for <strong>%s</strong>.</p>
+		<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 10px; padding: 12px 14px; text-align: left; font-size: 13px; color: #e2e8f0;">
+			<div style="margin-bottom: 6px;"><span style="color:#94a3b8;">Date:</span> <strong>%s</strong></div>
+			<div><span style="color:#94a3b8;">Venue:</span> <strong>%s</strong></div>
+		</div>`,
+		html.EscapeString(playerName),
+		func() string {
+			if approved {
+				return "Confirmed / Approved"
+			}
+			return "Declined"
+		}(),
+		html.EscapeString(tourTitle),
+		html.EscapeString(dateRange),
+		html.EscapeString(cleanVenue),
+	)
+
+	if approved {
+		return renderConsentResultPage(
+			c, 200, true,
+			"✓ Confirmed",
+			"Participation Confirmed!",
+			detailsHTML,
+			switchURL, oppositeLabel,
+		)
+	}
+
+	return renderConsentResultPage(
+		c, 200, false,
+		"✕ Declined",
+		"Participation Declined",
+		detailsHTML,
+		switchURL, oppositeLabel,
+	)
 }
 
 func UpdateTournament(c *fiber.Ctx) error {
@@ -1073,7 +1271,7 @@ func AddTournamentRoster(c *fiber.Ctx) error {
 	if shouldNotify && len(newlyAddedIDs) > 0 {
 		var t models.Tournament
 		if err := db.First(&t, tournamentID).Error; err == nil {
-			notifiedCount = dispatchTournamentLineupEmails(t, newlyAddedIDs, getRefMap())
+			notifiedCount = dispatchTournamentLineupEmails(t, newlyAddedIDs, getRefMap(), resolveAppBaseURL(c))
 		}
 	}
 
