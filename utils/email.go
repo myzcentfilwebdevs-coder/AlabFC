@@ -42,22 +42,86 @@ func envClean(key string) string {
 	return strings.Trim(strings.TrimSpace(os.Getenv(key)), "'\"")
 }
 
+func buildEmailShell(title, innerHTML string) string {
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="x-apple-disable-message-reformatting">
+  <title>%s</title>
+  <style>
+    body, table, td, p, a { -webkit-text-size-adjust: 100%%; -ms-text-size-adjust: 100%%; }
+    table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    body { margin: 0 !important; padding: 0 !important; width: 100%% !important; background-color: #070d1d; }
+    .email-card { padding: 20px 16px !important; }
+    @media only screen and (min-width: 600px) {
+      .email-outer { padding: 28px 16px !important; }
+      .email-card { padding: 28px 26px !important; }
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #070d1d; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #ffffff;">
+  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="background-color: #070d1d; width: 100%%;">
+    <tr>
+      <td align="center" class="email-outer" style="padding: 14px 10px;">
+        <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="width: 100%%; max-width: 560px; background-color: #0d152a; border: 1px solid #1e3a8a; border-radius: 14px;">
+          <tr>
+            <td class="email-card" style="padding: 20px 16px; text-align: left; word-break: normal; overflow-wrap: break-word;">
+              %s
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`, html.EscapeString(title), innerHTML)
+}
+
+func buildDetailField(label, valueHTML string, isLast bool) string {
+	border := "border-bottom: 1px solid #172554; padding-bottom: 12px; margin-bottom: 12px;"
+	if isLast {
+		border = "padding-bottom: 0; margin-bottom: 0;"
+	}
+	return fmt.Sprintf(`<div style="%s">
+  <div style="font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; color: #94a3b8; font-weight: 700; margin-bottom: 4px;">%s</div>
+  <div style="font-size: 14px; line-height: 1.5; color: #f8fafc; font-weight: 600; word-break: normal; overflow-wrap: break-word;">%s</div>
+</div>`, border, html.EscapeString(label), valueHTML)
+}
+
+func buildBadgePills(items []string, bg, border, color string) string {
+	var b strings.Builder
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		b.WriteString(fmt.Sprintf(
+			`<span style="display: inline-block; white-space: nowrap; background-color: %s; border: 1px solid %s; color: %s; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; margin: 3px 6px 3px 0;">%s</span>`,
+			bg, border, color, html.EscapeString(trimmed),
+		))
+	}
+	return b.String()
+}
+
 func buildVerificationHTML(firstName, verifyLink string) string {
 	if strings.TrimSpace(firstName) == "" {
 		firstName = "Member"
 	}
-	return fmt.Sprintf(`<!DOCTYPE html>
-<html>
-<head><meta charset="UTF-8"></head>
-<body style="font-family: Arial, sans-serif; background-color: #070d1d; color: #ffffff; padding: 30px;">
-  <div style="max-width: 520px; margin: 0 auto; background-color: #0d152a; border: 1px solid #1e293b; border-radius: 14px; padding: 32px; text-align: center;">
-    <h2 style="margin: 0 0 10px; color: #ffffff;">ALAB FOOTBALL CLUB</h2>
-    <p style="color: #94a3b8; font-size: 14px; margin-bottom: 24px;">Hello %s, please verify your email address to unlock your Google Authenticator QR Code and finish your registration.</p>
-    <a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: bold; padding: 14px 28px; border-radius: 8px; font-size: 15px;">Verify Account</a>
-    <p style="color: #64748b; font-size: 12px; margin-top: 24px;">If the button doesn't work, copy and open this link:<br/><span style="color: #60a5fa;">%s</span></p>
-  </div>
-</body>
-</html>`, firstName, verifyLink, verifyLink)
+	safeName := html.EscapeString(firstName)
+	safeLink := html.EscapeString(verifyLink)
+	inner := fmt.Sprintf(`
+<div style="text-align: center;">
+  <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: 700;">ALAB FOOTBALL CLUB</p>
+  <h2 style="margin: 8px 0 12px; font-size: 20px; line-height: 1.3; color: #ffffff;">Verify Your Account</h2>
+  <p style="margin: 0 0 22px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>, please verify your email address to unlock your Google Authenticator QR Code and finish your registration.</p>
+  <a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; padding: 13px 26px; border-radius: 10px; font-size: 15px;">Verify Account</a>
+  <p style="margin: 22px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.5;">If the button doesn't work, copy and open this link:</p>
+  <p style="margin: 6px 0 0; font-size: 12px; line-height: 1.5; word-break: break-all; color: #60a5fa;">%s</p>
+</div>`, safeName, safeLink, safeLink)
+
+	return buildEmailShell("Verify Your ALAB FC Account", inner)
 }
 
 func SendEmail(toEmail, subject, htmlBody string) error {
@@ -103,44 +167,33 @@ func SendOverdueSOAReminderEmail(toEmail, parentName, playerName, soaNumber, bil
 	portal := PortalURL()
 	ctaBlock := ""
 	if portal != "" {
-		ctaBlock = fmt.Sprintf(`<div style="margin-top: 24px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px; font-size: 14px;">View Statement &amp; Submit Payment</a></div>`, html.EscapeString(portal))
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 22px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px; font-size: 14px;">View Statement &amp; Submit Payment</a></div>`, html.EscapeString(portal))
 	}
 
+	fieldsHTML := buildDetailField("SOA Number", html.EscapeString(soaNumber), false) +
+		buildDetailField("Player", html.EscapeString(playerName), false) +
+		buildDetailField("Billing Period", html.EscapeString(billingPeriod), false) +
+		buildDetailField("Due Date", fmt.Sprintf(`<span style="color: #fca5a5;">%s</span>`, html.EscapeString(dueDate)), false) +
+		buildDetailField("Balance Due", fmt.Sprintf(`<span style="color: #facc15; font-size: 18px; font-weight: 800;">PHP %.2f</span>`, balance), true)
+
 	subject := fmt.Sprintf("ALAB FC Payment Reminder: Overdue SOA (%s) — %s", soaNumber, playerName)
-	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
-<html>
-<head><meta charset="UTF-8"></head>
-<body style="font-family: Arial, sans-serif; background-color: #070d1d; color: #ffffff; padding: 28px;">
-  <div style="max-width: 560px; margin: 0 auto; background-color: #0d152a; border: 1px solid #1e3a8a; border-radius: 14px; padding: 28px;">
-    <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: bold;">ALAB FOOTBALL CLUB • BILLING NOTICE</p>
-    <h2 style="margin: 8px 0 12px; color: #ffffff;">Overdue Payment Reminder</h2>
-    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
-    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">This is a friendly reminder that the Statement of Account for <strong>%s</strong> is now past its due date. Please settle the remaining balance at your earliest convenience.</p>
-    <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 10px; padding: 16px; margin: 18px 0;">
-      <table style="width: 100%%; border-collapse: collapse; font-size: 13px; color: #e2e8f0;">
-        <tr><td style="padding: 6px 0; color: #94a3b8;">SOA Number</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Player</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Billing Period</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Due Date</td><td style="padding: 6px 0; text-align: right; color: #fca5a5; font-weight: bold;">%s</td></tr>
-        <tr><td style="padding: 10px 0 4px; border-top: 1px solid #1e293b; color: #facc15; font-weight: bold;">Balance Due</td><td style="padding: 10px 0 4px; border-top: 1px solid #1e293b; text-align: right; color: #facc15; font-size: 16px; font-weight: bold;">PHP %.2f</td></tr>
-      </table>
-    </div>
-    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5;">If you have already settled this payment, please submit your payment reference inside your ALAB FC portal or disregard this notice.</p>
-    %s
-  </div>
-</body>
-</html>`,
+	inner := fmt.Sprintf(`
+<p style="margin: 0; font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #38bdf8; font-weight: 700;">ALAB FOOTBALL CLUB &bull; BILLING NOTICE</p>
+<h2 style="margin: 8px 0 12px; font-size: 20px; line-height: 1.3; color: #ffffff;">Overdue Payment Reminder</h2>
+<p style="margin: 0 0 10px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
+<p style="margin: 0 0 18px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">This is a friendly reminder that the Statement of Account for <strong>%s</strong> is now past its due date. Please settle the remaining balance at your earliest convenience.</p>
+<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 16px 0;">
+  %s
+</div>
+<p style="margin: 14px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.6;">If you have already settled this payment, please submit your payment reference inside your ALAB FC portal or disregard this notice.</p>
+%s`,
 		html.EscapeString(parentName),
 		html.EscapeString(playerName),
-		html.EscapeString(soaNumber),
-		html.EscapeString(playerName),
-		html.EscapeString(billingPeriod),
-		html.EscapeString(dueDate),
-		balance,
+		fieldsHTML,
 		ctaBlock,
 	)
 
-	return SendEmail(toEmail, subject, htmlBody)
+	return SendEmail(toEmail, subject, buildEmailShell(subject, inner))
 }
 
 func SendNewTournamentEmail(toEmail, parentName string, childNames []string, title, venue, dateRange string, ageCategories []string, registrationFee float64, description string) error {
@@ -151,63 +204,60 @@ func SendNewTournamentEmail(toEmail, parentName string, childNames []string, tit
 	if cleanVenue == "" {
 		cleanVenue = "TBA"
 	}
+	cats := ageCategories
 	catText := "All Divisions"
-	if len(ageCategories) > 0 {
-		catText = strings.Join(ageCategories, ", ")
+	if len(cats) > 0 {
+		catText = strings.Join(cats, ", ")
+	} else {
+		cats = []string{"All Divisions"}
 	}
-	childrenText := strings.Join(childNames, ", ")
+
 	feeText := "Free"
 	if registrationFee > 0 {
 		feeText = fmt.Sprintf("PHP %.2f", registrationFee)
 	}
 	descBlock := ""
 	if strings.TrimSpace(description) != "" {
-		descBlock = fmt.Sprintf(`<p style="color: #cbd5e1; font-size: 13px; line-height: 1.6; margin-top: 12px;">%s</p>`, html.EscapeString(strings.TrimSpace(description)))
+		descBlock = fmt.Sprintf(`<p style="margin: 14px 0 0; color: #cbd5e1; font-size: 13px; line-height: 1.6;">%s</p>`, html.EscapeString(strings.TrimSpace(description)))
 	}
 	portal := PortalURL()
 	ctaBlock := ""
 	if portal != "" {
-		ctaBlock = fmt.Sprintf(`<div style="margin-top: 24px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: bold; padding: 12px 24px; border-radius: 8px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 22px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
 	}
 
+	playersHTML := buildBadgePills(childNames, "#0c2d5c", "#38bdf8", "#7dd3fc")
+	if playersHTML == "" {
+		playersHTML = html.EscapeString(strings.Join(childNames, ", "))
+	}
+	catsHTML := buildBadgePills(cats, "#172554", "#3b82f6", "#e0f2fe")
+
+	fieldsHTML := buildDetailField("Selected Lineup Player(s)", playersHTML, false) +
+		buildDetailField("Age Group(s)", catsHTML, false) +
+		buildDetailField("Date(s)", fmt.Sprintf(`<span style="white-space: nowrap;">%s</span>`, html.EscapeString(dateRange)), false) +
+		buildDetailField("Venue", html.EscapeString(cleanVenue), false) +
+		buildDetailField("Registration Fee", fmt.Sprintf(`<span style="color: #facc15; font-size: 15px; font-weight: 800;">%s</span>`, html.EscapeString(feeText)), true)
+
 	subject := fmt.Sprintf("ALAB FC Tournament Lineup: %s (%s)", title, catText)
-	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
-<html>
-<head><meta charset="UTF-8"></head>
-<body style="font-family: Arial, sans-serif; background-color: #070d1d; color: #ffffff; padding: 28px;">
-  <div style="max-width: 560px; margin: 0 auto; background-color: #0d152a; border: 1px solid #1e3a8a; border-radius: 14px; padding: 28px;">
-    <p style="margin: 0; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #38bdf8; font-weight: bold;">ALAB FOOTBALL CLUB • OFFICIAL TOURNAMENT LINEUP</p>
-    <h2 style="margin: 8px 0 12px; color: #ffffff;">%s</h2>
-    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
-    <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">Your child has been included in the official ALAB FC lineup for this tournament (<strong>%s</strong>).</p>
-    <div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 10px; padding: 16px; margin: 18px 0;">
-      <table style="width: 100%%; border-collapse: collapse; font-size: 13px; color: #e2e8f0;">
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Selected Lineup Player(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold; color: #38bdf8;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Age Group(s)</td><td style="padding: 6px 0; text-align: right; font-weight: bold;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Date(s)</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Venue</td><td style="padding: 6px 0; text-align: right;">%s</td></tr>
-        <tr><td style="padding: 6px 0; color: #94a3b8;">Registration Fee</td><td style="padding: 6px 0; text-align: right; color: #facc15; font-weight: bold;">%s</td></tr>
-      </table>
-    </div>
-    %s
-    <p style="color: #94a3b8; font-size: 12px; line-height: 1.5; margin-top: 16px;">Log in to your ALAB FC parent portal to view match schedules and approve Parent Consent for your child's lineup slot.</p>
-    %s
-  </div>
-</body>
-</html>`,
+	inner := fmt.Sprintf(`
+<p style="margin: 0; font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #38bdf8; font-weight: 700;">ALAB FOOTBALL CLUB &bull; OFFICIAL TOURNAMENT LINEUP</p>
+<h2 style="margin: 8px 0 12px; font-size: 20px; line-height: 1.3; color: #ffffff;">%s</h2>
+<p style="margin: 0 0 10px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
+<p style="margin: 0 0 18px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Your child has been included in the official ALAB FC lineup for this tournament.</p>
+<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 16px 0;">
+  %s
+</div>
+%s
+<p style="margin: 14px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.6;">Log in to your ALAB FC parent portal to view match schedules and approve Parent Consent for your child's lineup slot.</p>
+%s`,
 		html.EscapeString(title),
 		html.EscapeString(parentName),
-		html.EscapeString(catText),
-		html.EscapeString(childrenText),
-		html.EscapeString(catText),
-		html.EscapeString(dateRange),
-		html.EscapeString(cleanVenue),
-		html.EscapeString(feeText),
+		fieldsHTML,
 		descBlock,
 		ctaBlock,
 	)
 
-	return SendEmail(toEmail, subject, htmlBody)
+	return SendEmail(toEmail, subject, buildEmailShell(subject, inner))
 }
 
 func sendViaGoogleScript(scriptURL, toEmail, subject, htmlBody string) error {
