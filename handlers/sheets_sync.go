@@ -446,12 +446,8 @@ func buildSOASheet() sheetTabPayload {
 		}
 
 		emailStatus := "Not Emailed"
-		sentAt := s.EmailSentAt
-		if sentAt == nil {
-			sentAt = getSOAEmailSentAtMemory(s.SOAID)
-		}
-		if sentAt != nil {
-			emailStatus = sentAt.In(manilaTZ).Format("2006-01-02 15:04")
+		if sentAt := resolveSOAEffectiveEmailSentAt(s); sentAt != nil {
+			emailStatus = "Emailed (" + sentAt.In(manilaTZ).Format("2006-01-02 15:04") + ")"
 		}
 
 		rows = append(rows, []interface{}{

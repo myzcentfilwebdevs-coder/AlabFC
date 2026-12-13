@@ -53,6 +53,9 @@ func soaOmitMissingColumns() []string {
 	if !dbHasColumn("statements_of_account", "email_sent_at") {
 		omit = append(omit, "email_sent_at")
 	}
+	if !dbHasColumn("statements_of_account", "last_overdue_email_at") {
+		omit = append(omit, "last_overdue_email_at")
+	}
 	return omit
 }
 
@@ -528,36 +531,34 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 		})
 	}
 
-	emailSentAt := soa.EmailSentAt
-	if emailSentAt == nil {
-		emailSentAt = getSOAEmailSentAtMemory(soa.SOAID)
-	}
+	emailSentAt := resolveSOAEffectiveEmailSentAt(soa)
 
 	return fiber.Map{
-		"soa_id":         soa.SOAID,
-		"soa_number":     soa.SOANumber,
-		"player_id":      soa.PlayerID,
-		"player_user_id": soa.PlayerID,
-		"player_name":    playerName,
-		"is_scholar":     isScholar,
-		"player_type":    playerType,
-		"jersey_number":  jersey,
-		"age_category":   ageCategory,
-		"parent_user_id": soa.ParentUserID,
-		"parent_name":    parentName,
-		"billing_period": soa.BillingPeriod,
-		"due_date":       dueDate,
-		"total_amount":   soa.TotalAmount,
-		"amount_paid":    soa.AmountPaid,
-		"balance":        soa.Balance,
-		"status_id":      soa.StatusID,
-		"status":         statusName,
-		"notes":          soa.Notes,
-		"email_sent_at":  emailSentAt,
-		"is_emailed":     emailSentAt != nil,
-		"items":          formattedItems,
-		"payments":       formattedPayments,
-		"created_at":     soa.CreatedAt,
+		"soa_id":                soa.SOAID,
+		"soa_number":            soa.SOANumber,
+		"player_id":             soa.PlayerID,
+		"player_user_id":        soa.PlayerID,
+		"player_name":           playerName,
+		"is_scholar":            isScholar,
+		"player_type":           playerType,
+		"jersey_number":         jersey,
+		"age_category":          ageCategory,
+		"parent_user_id":        soa.ParentUserID,
+		"parent_name":           parentName,
+		"billing_period":        soa.BillingPeriod,
+		"due_date":              dueDate,
+		"total_amount":          soa.TotalAmount,
+		"amount_paid":           soa.AmountPaid,
+		"balance":               soa.Balance,
+		"status_id":             soa.StatusID,
+		"status":                statusName,
+		"notes":                 soa.Notes,
+		"last_overdue_email_at": soa.LastOverdueEmailAt,
+		"email_sent_at":         emailSentAt,
+		"is_emailed":            emailSentAt != nil,
+		"items":                 formattedItems,
+		"payments":              formattedPayments,
+		"created_at":            soa.CreatedAt,
 	}
 }
 

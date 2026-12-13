@@ -31,7 +31,28 @@ func getSOAEmailSentAtMemory(soaID int) *time.Time {
 		copyT := t
 		return &copyT
 	}
+	if t, ok := overdueSentMemory[soaID]; ok {
+		copyT := t
+		return &copyT
+	}
 	return nil
+}
+
+func resolveSOAEffectiveEmailSentAt(soa models.StatementOfAccount) *time.Time {
+	var best *time.Time
+	pick := func(t *time.Time) {
+		if t == nil {
+			return
+		}
+		if best == nil || t.After(*best) {
+			copyT := *t
+			best = &copyT
+		}
+	}
+	pick(soa.EmailSentAt)
+	pick(soa.LastOverdueEmailAt)
+	pick(getSOAEmailSentAtMemory(soa.SOAID))
+	return best
 }
 
 func markSOAEmailSentAt(soaID int, sentAt time.Time) {
@@ -44,6 +65,7 @@ func markSOAEmailSentAt(soaID int, sentAt time.Time) {
 	overdueMu.Lock()
 	soaEmailSentMemory[soaID] = sentAt
 	overdueMu.Unlock()
+	ScheduleSheetsSync(SheetTabSOA)
 }
 
 func hasLastOverdueEmailColumn() bool {
@@ -84,9 +106,19 @@ func markSOALastOverdueEmailAt(soaID int, sentAt time.Time, hasCol bool) {
 			sentAt, soaID,
 		).Error
 	}
+	if dbHasColumn("statements_of_account", "email_sent_at") {
+		_ = database.Get().Exec(
+			`UPDATE statements_of_account SET email_sent_at = COALESCE(email_sent_at, ?) WHERE soa_id = ?`,
+			sentAt, soaID,
+		).Error
+	}
 	overdueMu.Lock()
 	overdueSentMemory[soaID] = sentAt
+	if _, exists := soaEmailSentMemory[soaID]; !exists {
+		soaEmailSentMemory[soaID] = sentAt
+	}
 	overdueMu.Unlock()
+	ScheduleSheetsSync(SheetTabSOA)
 }
 
 type OverdueReminderResult struct {
@@ -431,7 +463,7 @@ func SendBulkSOAEmails(c *fiber.Ctx) error {
 	sentNumbers := make([]string, 0)
 
 	for _, soa := range soas {
-		alreadySent := soa.EmailSentAt != nil || getSOAEmailSentAtMemory(soa.SOAID) != nil
+		alreadySent := resolveSOAEffectiveEmailSentAt(soa) != nil
 		if onlyUnsent && alreadySent {
 			skippedAlreadySent++
 			continue

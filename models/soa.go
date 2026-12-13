@@ -13,9 +13,10 @@ type StatementOfAccount struct {
 	AmountPaid    float64           `gorm:"column:amount_paid" json:"amount_paid"`
 	Balance       float64           `gorm:"column:balance" json:"balance"`
 	StatusID      *int              `gorm:"column:status_id" json:"status_id"`
-	Notes         string            `gorm:"column:notes" json:"notes"`
-	EmailSentAt   *time.Time        `gorm:"column:email_sent_at" json:"email_sent_at"`
-	CreatedAt     time.Time         `gorm:"column:created_at" json:"created_at"`
+	Notes              string            `gorm:"column:notes" json:"notes"`
+	LastOverdueEmailAt *time.Time        `gorm:"column:last_overdue_email_at" json:"last_overdue_email_at"`
+	EmailSentAt        *time.Time        `gorm:"column:email_sent_at" json:"email_sent_at"`
+	CreatedAt          time.Time         `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt     time.Time         `gorm:"column:updated_at" json:"updated_at"`
 	Player        *Player           `gorm:"foreignKey:PlayerID;references:PlayerID" json:"player,omitempty"`
 	Parent        *User             `gorm:"foreignKey:ParentUserID;references:UserID" json:"parent,omitempty"`
