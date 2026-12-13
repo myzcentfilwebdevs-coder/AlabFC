@@ -711,6 +711,30 @@ func CreateSOA(c *fiber.Ctx) error {
 	})
 }
 
+func parseOptionalSendEmail(c *fiber.Ctx) bool {
+	if q := strings.ToLower(strings.TrimSpace(c.Query("send_email"))); q != "" {
+		if q == "false" || q == "0" || q == "no" {
+			return false
+		}
+		if q == "true" || q == "1" || q == "yes" {
+			return true
+		}
+	}
+	if len(c.Body()) > 0 {
+		var raw map[string]interface{}
+		if err := json.Unmarshal(c.Body(), &raw); err == nil {
+			for k, v := range raw {
+				if strings.EqualFold(strings.TrimSpace(k), "send_email") {
+					if b, ok := v.(bool); ok {
+						return b
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
 func AddSOAItem(c *fiber.Ctx) error {
 	db := database.Get()
 	var soa models.StatementOfAccount
@@ -763,10 +787,22 @@ func AddSOAItem(c *fiber.Ctx) error {
 		Preload("Payments.PaymentMethod").
 		First(&soa, soa.SOAID)
 
+	shouldEmail := parseOptionalSendEmail(c)
+	emailsQueued := 0
+	if shouldEmail {
+		emailsQueued = DispatchRevisedSOAEmail(soa)
+	}
+
+	msg := "Fee added to SOA"
+	if emailsQueued > 0 {
+		msg = fmt.Sprintf("Fee added to SOA and revised statement emailed to %d parent(s).", emailsQueued)
+	}
+
 	return c.Status(201).JSON(fiber.Map{
-		"message": "Fee added to SOA",
-		"item":    item,
-		"soa":     formatSOAResponse(soa, getRefMap()),
+		"message":               msg,
+		"email_recipients_sent": emailsQueued,
+		"item":                  item,
+		"soa":                   formatSOAResponse(soa, getRefMap()),
 	})
 }
 
@@ -783,6 +819,7 @@ func UpdateSOA(c *fiber.Ctx) error {
 		Status        string         `json:"status"`
 		StatusID      *int           `json:"status_id"`
 		Notes         string         `json:"notes"`
+		SendEmail     *bool          `json:"send_email"`
 		Items         []soaItemInput `json:"items"`
 	}
 
@@ -833,9 +870,24 @@ func UpdateSOA(c *fiber.Ctx) error {
 		Preload("Payments.PaymentMethod").
 		First(&soa, soa.SOAID)
 
+	shouldEmail := true
+	if req.SendEmail != nil {
+		shouldEmail = *req.SendEmail
+	}
+	emailsQueued := 0
+	if shouldEmail {
+		emailsQueued = DispatchRevisedSOAEmail(soa)
+	}
+
+	msg := "SOA updated"
+	if emailsQueued > 0 {
+		msg = fmt.Sprintf("SOA updated and revised statement emailed to %d parent(s).", emailsQueued)
+	}
+
 	return c.JSON(fiber.Map{
-		"message": "SOA updated",
-		"data":    formatSOAResponse(soa, getRefMap()),
+		"message":               msg,
+		"email_recipients_sent": emailsQueued,
+		"data":                  formatSOAResponse(soa, getRefMap()),
 	})
 }
 
@@ -844,14 +896,37 @@ func DeleteSOA(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid soa_id"})
 	}
-	res := database.Get().Where("soa_id = ?", soaID).Delete(&models.StatementOfAccount{})
+
+	db := database.Get()
+	var soa models.StatementOfAccount
+	if err := db.Preload("Player").First(&soa, soaID).Error; err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "SOA not found"})
+	}
+
+	shouldEmail := parseOptionalSendEmail(c)
+
+	res := db.Where("soa_id = ?", soaID).Delete(&models.StatementOfAccount{})
 	if res.Error != nil {
 		return c.Status(500).JSON(fiber.Map{"error": res.Error.Error()})
 	}
 	if res.RowsAffected == 0 {
 		return c.Status(404).JSON(fiber.Map{"error": "SOA not found"})
 	}
-	return c.JSON(fiber.Map{"message": "SOA deleted"})
+
+	emailsQueued := 0
+	if shouldEmail {
+		emailsQueued = DispatchCancelledSOAEmail(soa)
+	}
+
+	msg := "SOA deleted"
+	if emailsQueued > 0 {
+		msg = fmt.Sprintf("SOA deleted and cancellation notice emailed to %d parent(s).", emailsQueued)
+	}
+
+	return c.JSON(fiber.Map{
+		"message":               msg,
+		"email_recipients_sent": emailsQueued,
+	})
 }
 
 func SubmitSOAPayment(c *fiber.Ctx) error {

@@ -95,6 +95,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/soa/:id", middleware.RequireAuth(), middleware.RequireModule(16), handlers.GetSOAByID)
 	api.Post("/soa", middleware.RequireAuth(), middleware.RequireModule(17), handlers.CreateSOA)
 	api.Post("/soa/:id/items", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.AddSOAItem)
+	api.Post("/soa/:id/send-email", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), middleware.RequireModule(17), handlers.SendSOAEmail)
 	api.Put("/soa/:id", middleware.RequireAuth(), middleware.RequireModule(17), handlers.UpdateSOA)
 	api.Delete("/soa/:id", middleware.RequireAuth(), middleware.RequireModule(18), handlers.DeleteSOA)
 	api.Post("/soa/:id/pay", middleware.RequireAuth(), middleware.RequireModule(19), handlers.SubmitSOAPayment)

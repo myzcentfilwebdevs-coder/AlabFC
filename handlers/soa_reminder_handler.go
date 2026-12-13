@@ -143,26 +143,7 @@ func DispatchNewSOAEmail(soa models.StatementOfAccount) int {
 		return 0
 	}
 
-	playerName := fmt.Sprintf("Player #%d", soa.PlayerID)
-	if soa.Player != nil {
-		if n := strings.TrimSpace(soa.Player.FirstName + " " + soa.Player.LastName); n != "" {
-			playerName = n
-		}
-	}
-
-	dueDate := soa.DueDate
-	if len(dueDate) >= 10 {
-		dueDate = dueDate[:10]
-	}
-
-	emailItems := make([]utils.SOAEmailLineItem, 0, len(soa.Items))
-	for _, it := range soa.Items {
-		emailItems = append(emailItems, utils.SOAEmailLineItem{
-			Description: it.Description,
-			Amount:      it.Amount,
-		})
-	}
-
+	playerName, dueDate, emailItems := extractSOAEmailPayload(soa)
 	soaNum := soa.SOANumber
 	period := soa.BillingPeriod
 	totalAmt := soa.TotalAmount
@@ -193,6 +174,188 @@ func DispatchNewSOAEmail(soa models.StatementOfAccount) int {
 	}()
 
 	return len(recipients)
+}
+
+func extractSOAEmailPayload(soa models.StatementOfAccount) (playerName, dueDate string, emailItems []utils.SOAEmailLineItem) {
+	playerName = fmt.Sprintf("Player #%d", soa.PlayerID)
+	if soa.Player != nil {
+		if n := strings.TrimSpace(soa.Player.FirstName + " " + soa.Player.LastName); n != "" {
+			playerName = n
+		}
+	}
+
+	dueDate = soa.DueDate
+	if len(dueDate) >= 10 {
+		dueDate = dueDate[:10]
+	}
+
+	emailItems = make([]utils.SOAEmailLineItem, 0, len(soa.Items))
+	for _, it := range soa.Items {
+		emailItems = append(emailItems, utils.SOAEmailLineItem{
+			Description: it.Description,
+			Amount:      it.Amount,
+		})
+	}
+	return playerName, dueDate, emailItems
+}
+
+func DispatchRevisedSOAEmail(soa models.StatementOfAccount) int {
+	recipients := collectSOARecipientParents(soa)
+	if len(recipients) == 0 {
+		return 0
+	}
+
+	playerName, dueDate, emailItems := extractSOAEmailPayload(soa)
+	soaNum := soa.SOANumber
+	period := soa.BillingPeriod
+	totalAmt := soa.TotalAmount
+	amtPaid := soa.AmountPaid
+	bal := soa.Balance
+	notes := soa.Notes
+
+	go func() {
+		sent, failed := 0, 0
+		for _, rec := range recipients {
+			if err := utils.SendRevisedSOAEmail(
+				rec.Email,
+				rec.Name,
+				playerName,
+				soaNum,
+				period,
+				dueDate,
+				emailItems,
+				totalAmt,
+				amtPaid,
+				bal,
+				notes,
+			); err != nil {
+				failed++
+				log.Printf("[EMAIL] Revised SOA %s email failed for %s: %v", soaNum, rec.Email, err)
+			} else {
+				sent++
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		log.Printf("[EMAIL] Revised SOA %s notifications finished: sent=%d failed=%d", soaNum, sent, failed)
+	}()
+
+	return len(recipients)
+}
+
+func DispatchCancelledSOAEmail(soa models.StatementOfAccount) int {
+	recipients := collectSOARecipientParents(soa)
+	if len(recipients) == 0 {
+		return 0
+	}
+
+	playerName, _, _ := extractSOAEmailPayload(soa)
+	soaNum := soa.SOANumber
+	period := soa.BillingPeriod
+	totalAmt := soa.TotalAmount
+
+	go func() {
+		sent, failed := 0, 0
+		for _, rec := range recipients {
+			if err := utils.SendCancelledSOAEmail(
+				rec.Email,
+				rec.Name,
+				playerName,
+				soaNum,
+				period,
+				totalAmt,
+			); err != nil {
+				failed++
+				log.Printf("[EMAIL] Cancelled SOA %s email failed for %s: %v", soaNum, rec.Email, err)
+			} else {
+				sent++
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		log.Printf("[EMAIL] Cancelled SOA %s notifications finished: sent=%d failed=%d", soaNum, sent, failed)
+	}()
+
+	return len(recipients)
+}
+
+func SendSOAEmail(c *fiber.Ctx) error {
+	db := database.Get()
+	var soa models.StatementOfAccount
+	if err := db.Preload("Player").
+		Preload("Parent.Profile").
+		Preload("Items").
+		First(&soa, c.Params("id")).Error; err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "SOA not found"})
+	}
+
+	var req struct {
+		Revised bool `json:"revised"`
+	}
+	_ = c.BodyParser(&req)
+
+	recipients := collectSOARecipientParents(soa)
+	if len(recipients) == 0 {
+		return c.Status(400).JSON(fiber.Map{
+			"error": "No linked parent email found for this player.",
+		})
+	}
+
+	playerName, dueDate, emailItems := extractSOAEmailPayload(soa)
+	sent, failed := 0, 0
+	for _, rec := range recipients {
+		var err error
+		if req.Revised {
+			err = utils.SendRevisedSOAEmail(
+				rec.Email,
+				rec.Name,
+				playerName,
+				soa.SOANumber,
+				soa.BillingPeriod,
+				dueDate,
+				emailItems,
+				soa.TotalAmount,
+				soa.AmountPaid,
+				soa.Balance,
+				soa.Notes,
+			)
+		} else {
+			err = utils.SendNewSOACreatedEmail(
+				rec.Email,
+				rec.Name,
+				playerName,
+				soa.SOANumber,
+				soa.BillingPeriod,
+				dueDate,
+				emailItems,
+				soa.TotalAmount,
+				soa.Notes,
+			)
+		}
+		if err != nil {
+			failed++
+			log.Printf("[EMAIL] Manual SOA %s email failed for %s: %v", soa.SOANumber, rec.Email, err)
+		} else {
+			sent++
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+
+	if sent == 0 && failed > 0 {
+		return c.Status(500).JSON(fiber.Map{
+			"error":  "Failed to send SOA email. Please check email server configuration.",
+			"sent":   sent,
+			"failed": failed,
+		})
+	}
+
+	label := "Statement of Account"
+	if req.Revised {
+		label = "Revised Statement of Account"
+	}
+	return c.JSON(fiber.Map{
+		"message": fmt.Sprintf("%s email sent to %d parent(s).", label, sent),
+		"sent":    sent,
+		"failed":  failed,
+	})
 }
 
 func ProcessOverdueSOAReminders(force bool, specificSOAID int, cooldownDays int) OverdueReminderResult {

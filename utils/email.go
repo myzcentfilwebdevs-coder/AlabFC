@@ -201,6 +201,42 @@ type SOAEmailLineItem struct {
 	Amount      float64
 }
 
+func buildSOAItemsBlock(items []SOAEmailLineItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var rows strings.Builder
+	for idx, it := range items {
+		desc := strings.TrimSpace(it.Description)
+		if desc == "" {
+			continue
+		}
+		border := "border-bottom: 1px solid #172554; padding: 8px 0;"
+		if idx == len(items)-1 {
+			border = "padding: 8px 0 0;"
+		}
+		amtHTML := fmt.Sprintf(`<span style="color: #ffffff; font-weight: 700; white-space: nowrap;">PHP %.2f</span>`, it.Amount)
+		if it.Amount <= 0 {
+			amtHTML = `<span style="color: #fcd34d; font-weight: 700; white-space: nowrap;">PHP 0.00 (Waived)</span>`
+		}
+		rows.WriteString(fmt.Sprintf(`
+  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="%s">
+    <tr>
+      <td style="font-size: 13px; color: #e2e8f0; line-height: 1.45; padding-right: 12px; word-break: normal; overflow-wrap: break-word;">%s</td>
+      <td align="right" style="font-size: 13px; vertical-align: top; white-space: nowrap;">%s</td>
+    </tr>
+  </table>`, border, html.EscapeString(desc), amtHTML))
+	}
+	if rows.Len() == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`
+<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 14px 0;">
+  <div style="font-size: 11px; letter-spacing: 0.8px; text-transform: uppercase; color: #38bdf8; font-weight: 700; margin-bottom: 6px;">Itemized Breakdown</div>
+  %s
+</div>`, rows.String())
+}
+
 func SendNewSOACreatedEmail(toEmail, parentName, playerName, soaNumber, billingPeriod, dueDate string, items []SOAEmailLineItem, totalAmount float64, notes string) error {
 	if strings.TrimSpace(parentName) == "" {
 		parentName = "Parent / Guardian"
@@ -222,38 +258,7 @@ func SendNewSOACreatedEmail(toEmail, parentName, playerName, soaNumber, billingP
 		buildDetailField("Due Date", fmt.Sprintf(`<span style="color: #7dd3fc; white-space: nowrap;">%s</span>`, html.EscapeString(dueDate)), false) +
 		buildDetailField("Total Amount Due", totalLabel, true)
 
-	itemsBlock := ""
-	if len(items) > 0 {
-		var rows strings.Builder
-		for idx, it := range items {
-			desc := strings.TrimSpace(it.Description)
-			if desc == "" {
-				continue
-			}
-			border := "border-bottom: 1px solid #172554; padding: 8px 0;"
-			if idx == len(items)-1 {
-				border = "padding: 8px 0 0;"
-			}
-			amtHTML := fmt.Sprintf(`<span style="color: #ffffff; font-weight: 700; white-space: nowrap;">PHP %.2f</span>`, it.Amount)
-			if it.Amount <= 0 {
-				amtHTML = `<span style="color: #fcd34d; font-weight: 700; white-space: nowrap;">PHP 0.00 (Waived)</span>`
-			}
-			rows.WriteString(fmt.Sprintf(`
-  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="%s">
-    <tr>
-      <td style="font-size: 13px; color: #e2e8f0; line-height: 1.45; padding-right: 12px; word-break: normal; overflow-wrap: break-word;">%s</td>
-      <td align="right" style="font-size: 13px; vertical-align: top; white-space: nowrap;">%s</td>
-    </tr>
-  </table>`, border, html.EscapeString(desc), amtHTML))
-		}
-		if rows.Len() > 0 {
-			itemsBlock = fmt.Sprintf(`
-<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 14px 0;">
-  <div style="font-size: 11px; letter-spacing: 0.8px; text-transform: uppercase; color: #38bdf8; font-weight: 700; margin-bottom: 6px;">Itemized Breakdown</div>
-  %s
-</div>`, rows.String())
-		}
-	}
+	itemsBlock := buildSOAItemsBlock(items)
 
 	notesBlock := ""
 	if cleanNotes := strings.TrimSpace(notes); cleanNotes != "" {
@@ -278,6 +283,103 @@ func SendNewSOACreatedEmail(toEmail, parentName, playerName, soaNumber, billingP
 		fieldsHTML,
 		itemsBlock,
 		notesBlock,
+		ctaBlock,
+	)
+
+	return SendEmail(toEmail, subject, buildEmailShell(subject, inner))
+}
+
+func SendRevisedSOAEmail(toEmail, parentName, playerName, soaNumber, billingPeriod, dueDate string, items []SOAEmailLineItem, totalAmount, amountPaid, balance float64, notes string) error {
+	if strings.TrimSpace(parentName) == "" {
+		parentName = "Parent / Guardian"
+	}
+	portal := PortalURL()
+	ctaBlock := ""
+	if portal != "" {
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 22px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px; font-size: 14px;">View Updated Statement</a></div>`, html.EscapeString(portal))
+	}
+
+	balanceLabel := fmt.Sprintf(`<span style="color: #facc15; font-size: 18px; font-weight: 800; white-space: nowrap;">PHP %.2f</span>`, balance)
+	if balance <= 0 {
+		balanceLabel = `<span style="color: #34d399; font-size: 16px; font-weight: 800; white-space: nowrap;">PHP 0.00 (Settled)</span>`
+	}
+
+	fieldsHTML := buildDetailField("SOA Number", fmt.Sprintf(`<span style="white-space: nowrap;">%s</span>`, html.EscapeString(soaNumber)), false) +
+		buildDetailField("Player", html.EscapeString(playerName), false) +
+		buildDetailField("Billing Period", html.EscapeString(billingPeriod), false) +
+		buildDetailField("Due Date", fmt.Sprintf(`<span style="color: #7dd3fc; white-space: nowrap;">%s</span>`, html.EscapeString(dueDate)), false) +
+		buildDetailField("Updated Total Amount", fmt.Sprintf(`<span style="color: #ffffff; font-weight: 700; white-space: nowrap;">PHP %.2f</span>`, totalAmount), false) +
+		buildDetailField("Amount Paid", fmt.Sprintf(`<span style="color: #34d399; font-weight: 700; white-space: nowrap;">PHP %.2f</span>`, amountPaid), false) +
+		buildDetailField("Balance Due", balanceLabel, true)
+
+	itemsBlock := buildSOAItemsBlock(items)
+
+	notesBlock := ""
+	if cleanNotes := strings.TrimSpace(notes); cleanNotes != "" {
+		notesBlock = fmt.Sprintf(`<p style="margin: 12px 0 0; color: #cbd5e1; font-size: 13px; line-height: 1.6;"><strong>Notes:</strong> %s</p>`, html.EscapeString(cleanNotes))
+	}
+
+	subject := fmt.Sprintf("ALAB FC Revised Statement of Account (%s) — %s", soaNumber, playerName)
+	inner := fmt.Sprintf(`
+<p style="margin: 0; font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #fbbf24; font-weight: 700;">ALAB FOOTBALL CLUB &bull; REVISED STATEMENT</p>
+<h2 style="margin: 8px 0 12px; font-size: 20px; line-height: 1.3; color: #ffffff;">Revised Statement of Account</h2>
+<div style="background-color: #1c1917; border: 1px solid #d97706; border-radius: 10px; padding: 12px 14px; margin: 0 0 16px; font-size: 13px; line-height: 1.5; color: #fde68a;">
+  <strong>Important:</strong> This revised statement replaces our previous email for <strong>%s</strong>. Please refer to the updated figures below.
+</div>
+<p style="margin: 0 0 10px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
+<p style="margin: 0 0 16px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">The Statement of Account for <strong>%s</strong> has been updated by the ALAB FC Admin.</p>
+<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 16px 0;">
+  %s
+</div>
+%s
+%s
+<p style="margin: 14px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.6;">If you have any questions about this revision, please contact the ALAB FC Admin or view full details in your portal.</p>
+%s`,
+		html.EscapeString(soaNumber),
+		html.EscapeString(parentName),
+		html.EscapeString(playerName),
+		fieldsHTML,
+		itemsBlock,
+		notesBlock,
+		ctaBlock,
+	)
+
+	return SendEmail(toEmail, subject, buildEmailShell(subject, inner))
+}
+
+func SendCancelledSOAEmail(toEmail, parentName, playerName, soaNumber, billingPeriod string, totalAmount float64) error {
+	if strings.TrimSpace(parentName) == "" {
+		parentName = "Parent / Guardian"
+	}
+	portal := PortalURL()
+	ctaBlock := ""
+	if portal != "" {
+		ctaBlock = fmt.Sprintf(`<div style="margin-top: 22px; text-align: center;"><a href="%s" style="display: inline-block; background-color: #1d4ed8; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px; font-size: 14px;">Open ALAB FC Portal</a></div>`, html.EscapeString(portal))
+	}
+
+	fieldsHTML := buildDetailField("Cancelled SOA Number", fmt.Sprintf(`<span style="color: #fca5a5; white-space: nowrap;">%s</span>`, html.EscapeString(soaNumber)), false) +
+		buildDetailField("Player", html.EscapeString(playerName), false) +
+		buildDetailField("Billing Period", html.EscapeString(billingPeriod), false) +
+		buildDetailField("Previous Amount", fmt.Sprintf(`<span style="color: #94a3b8; text-decoration: line-through; white-space: nowrap;">PHP %.2f</span>`, totalAmount), true)
+
+	subject := fmt.Sprintf("ALAB FC Notice: SOA Cancelled (%s) — %s", soaNumber, playerName)
+	inner := fmt.Sprintf(`
+<p style="margin: 0; font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #f87171; font-weight: 700;">ALAB FOOTBALL CLUB &bull; CANCELLATION NOTICE</p>
+<h2 style="margin: 8px 0 12px; font-size: 20px; line-height: 1.3; color: #ffffff;">Statement of Account Cancelled</h2>
+<div style="background-color: #2a0f18; border: 1px solid #dc2626; border-radius: 10px; padding: 12px 14px; margin: 0 0 16px; font-size: 13px; line-height: 1.5; color: #fecaca;">
+  <strong>Please Disregard:</strong> Statement of Account <strong>%s</strong> for <strong>%s</strong> has been cancelled by the ALAB FC Admin. <strong>No payment is required</strong> for this cancelled statement.
+</div>
+<p style="margin: 0 0 10px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">Hello <strong>%s</strong>,</p>
+<p style="margin: 0 0 16px; color: #cbd5e1; font-size: 14px; line-height: 1.6;">We are letting you know that the billing statement below was removed/cancelled. If a corrected statement is needed, a new Statement of Account will be sent separately.</p>
+<div style="background-color: #071026; border: 1px solid #1e3a8a; border-radius: 12px; padding: 16px; margin: 16px 0;">
+  %s
+</div>
+<p style="margin: 14px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.6;">If you have already made a payment toward this notice, please reach out to the ALAB FC Admin so we can properly credit your account.</p>
+%s`,
+		html.EscapeString(soaNumber),
+		html.EscapeString(playerName),
+		html.EscapeString(parentName),
+		fieldsHTML,
 		ctaBlock,
 	)
 
