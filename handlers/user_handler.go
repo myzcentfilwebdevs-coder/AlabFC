@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -88,6 +89,10 @@ func findPlayerIDByName(name string) (int, error) {
 }
 
 func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
+	return formatPlayerWithFees(p, refMap, getSOAFeeMap())
+}
+
+func formatPlayerWithFees(p models.Player, refMap map[int]string, feeMap map[int]models.SOAFee) fiber.Map {
 	genderName, ageCatName, posName, statusName := "", "", "", ""
 	if p.GenderID != nil {
 		genderName = refMap[*p.GenderID]
@@ -124,30 +129,65 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 		playerType = "Full Scholar"
 	}
 
+	trainingFeeName := ""
+	trainingFeeType := "per_session"
+	var trainingFeeAmount float64
+	var trainingFeeSessions *int
+	billingPlanLabel := "Per Session"
+	if p.IsScholar {
+		trainingFeeType = "scholar"
+		billingPlanLabel = "Full Scholar (Waived)"
+	} else if p.TrainingFeeID != nil && *p.TrainingFeeID > 0 {
+		if f, ok := feeMap[*p.TrainingFeeID]; ok {
+			bt := normalizeFeeBillingType(f.BillingType, f.Sessions)
+			trainingFeeName = f.Name
+			trainingFeeAmount = f.Fee
+			trainingFeeSessions = f.Sessions
+			trainingFeeType = bt
+			if bt == "bundle" {
+				if f.Sessions != nil && *f.Sessions > 0 {
+					billingPlanLabel = fmt.Sprintf("%s (%d sessions • PHP %.0f)", f.Name, *f.Sessions, f.Fee)
+				} else {
+					billingPlanLabel = fmt.Sprintf("%s (PHP %.0f)", f.Name, f.Fee)
+				}
+			} else if bt == "per_session" {
+				billingPlanLabel = fmt.Sprintf("%s (PHP %.0f/session)", f.Name, f.Fee)
+			} else {
+				billingPlanLabel = fmt.Sprintf("%s (PHP %.0f)", f.Name, f.Fee)
+			}
+		}
+	}
+
 	return fiber.Map{
-		"player_id":       p.PlayerID,
-		"player_user_id":  p.PlayerID,
-		"user_id":         p.PlayerID,
-		"first_name":      p.FirstName,
-		"middle_name":     p.MiddleName,
-		"last_name":       p.LastName,
-		"full_name":       strings.TrimSpace(p.FirstName + " " + p.LastName),
-		"birthdate":       birthdate,
-		"gender_id":       p.GenderID,
-		"gender":          genderName,
-		"age_category_id": p.AgeCategoryID,
-		"age_category":    ageCatName,
-		"position_id":     p.PositionID,
-		"position":        posName,
-		"jersey_number":   p.JerseyNumber,
-		"is_scholar":      p.IsScholar,
-		"player_type":     playerType,
-		"avatar_url":      p.AvatarURL,
-		"status_id":       p.StatusID,
-		"status":          statusName,
-		"created_by":      p.CreatedBy,
-		"created_by_name": createdByName,
-		"created_at":      p.CreatedAt,
+		"player_id":             p.PlayerID,
+		"player_user_id":        p.PlayerID,
+		"user_id":               p.PlayerID,
+		"first_name":            p.FirstName,
+		"middle_name":           p.MiddleName,
+		"last_name":             p.LastName,
+		"full_name":             strings.TrimSpace(p.FirstName + " " + p.LastName),
+		"birthdate":             birthdate,
+		"gender_id":             p.GenderID,
+		"gender":                genderName,
+		"age_category_id":       p.AgeCategoryID,
+		"age_category":          ageCatName,
+		"position_id":           p.PositionID,
+		"position":              posName,
+		"jersey_number":         p.JerseyNumber,
+		"is_scholar":            p.IsScholar,
+		"player_type":           playerType,
+		"training_fee_id":       p.TrainingFeeID,
+		"training_fee_name":     trainingFeeName,
+		"training_fee_amount":   trainingFeeAmount,
+		"training_fee_type":     trainingFeeType,
+		"training_fee_sessions": trainingFeeSessions,
+		"billing_plan_label":    billingPlanLabel,
+		"avatar_url":            p.AvatarURL,
+		"status_id":             p.StatusID,
+		"status":                statusName,
+		"created_by":            p.CreatedBy,
+		"created_by_name":       createdByName,
+		"created_at":            p.CreatedAt,
 		"profile": fiber.Map{
 			"first_name":      p.FirstName,
 			"middle_name":     p.MiddleName,
@@ -158,6 +198,7 @@ func formatPlayer(p models.Player, refMap map[int]string) fiber.Map {
 			"position_id":     p.PositionID,
 			"jersey_number":   p.JerseyNumber,
 			"is_scholar":      p.IsScholar,
+			"training_fee_id": p.TrainingFeeID,
 			"player_type":     playerType,
 			"avatar_url":      p.AvatarURL,
 		},
@@ -371,9 +412,10 @@ func GetPlayers(c *fiber.Ctx) error {
 	query.Order("last_name ASC, first_name ASC").Find(&players)
 
 	refMap := getRefMap()
+	feeMap := getSOAFeeMap()
 	result := make([]fiber.Map, 0, len(players))
 	for _, p := range players {
-		result = append(result, formatPlayer(p, refMap))
+		result = append(result, formatPlayerWithFees(p, refMap, feeMap))
 	}
 
 	return c.JSON(result)
@@ -393,6 +435,7 @@ func CreatePlayer(c *fiber.Ctx) error {
 		PositionID    *int    `json:"position_id"`
 		JerseyNumber  *int    `json:"jersey_number"`
 		IsScholar     bool    `json:"is_scholar"`
+		TrainingFeeID *int    `json:"training_fee_id"`
 		AvatarURL     string  `json:"avatar_url"`
 		ParentUserID  *int    `json:"parent_user_id"`
 		ParentName    string  `json:"parent_name"`
@@ -432,6 +475,12 @@ func CreatePlayer(c *fiber.Ctx) error {
 		createdBy = &uID
 	}
 
+	var trainingFeeID *int
+	if req.TrainingFeeID != nil && *req.TrainingFeeID > 0 {
+		v := *req.TrainingFeeID
+		trainingFeeID = &v
+	}
+
 	player := models.Player{
 		FirstName:     req.FirstName,
 		MiddleName:    strings.TrimSpace(req.MiddleName),
@@ -442,13 +491,18 @@ func CreatePlayer(c *fiber.Ctx) error {
 		PositionID:    posID,
 		JerseyNumber:  req.JerseyNumber,
 		IsScholar:     req.IsScholar,
+		TrainingFeeID: trainingFeeID,
 		AvatarURL:     strings.TrimSpace(req.AvatarURL),
 		StatusID:      statusID,
 		CreatedBy:     createdBy,
 	}
 
 	db := database.Get()
-	if err := db.Create(&player).Error; err != nil {
+	createQ := db
+	if omit := playerOmitMissingColumns(); len(omit) > 0 {
+		createQ = createQ.Omit(omit...)
+	}
+	if err := createQ.Create(&player).Error; err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -495,6 +549,7 @@ func UpdatePlayer(c *fiber.Ctx) error {
 		PositionID    *int    `json:"position_id"`
 		JerseyNumber  *int    `json:"jersey_number"`
 		IsScholar     *bool   `json:"is_scholar"`
+		TrainingFeeID *int    `json:"training_fee_id"`
 		AvatarURL     string  `json:"avatar_url"`
 		Status        string  `json:"status"`
 		StatusID      *int    `json:"status_id"`
@@ -537,6 +592,19 @@ func UpdatePlayer(c *fiber.Ctx) error {
 	if req.IsScholar != nil {
 		player.IsScholar = *req.IsScholar
 	}
+	var rawMap map[string]interface{}
+	if err := json.Unmarshal(c.Body(), &rawMap); err == nil {
+		if rawVal, exists := rawMap["training_fee_id"]; exists {
+			if rawVal == nil {
+				player.TrainingFeeID = nil
+			} else if req.TrainingFeeID != nil && *req.TrainingFeeID > 0 {
+				v := *req.TrainingFeeID
+				player.TrainingFeeID = &v
+			} else {
+				player.TrainingFeeID = nil
+			}
+		}
+	}
 	if req.AvatarURL != "" {
 		player.AvatarURL = strings.TrimSpace(req.AvatarURL)
 	}
@@ -549,7 +617,11 @@ func UpdatePlayer(c *fiber.Ctx) error {
 	}
 	player.UpdatedAt = time.Now()
 
-	db.Save(&player)
+	saveQ := db
+	if omit := playerOmitMissingColumns(); len(omit) > 0 {
+		saveQ = saveQ.Omit(omit...)
+	}
+	saveQ.Save(&player)
 	db.Preload("CreatedByUser.Profile").First(&player, player.PlayerID)
 	return c.JSON(fiber.Map{
 		"message": "Player updated",

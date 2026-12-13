@@ -14,6 +14,7 @@ type StatementOfAccount struct {
 	Balance       float64           `gorm:"column:balance" json:"balance"`
 	StatusID      *int              `gorm:"column:status_id" json:"status_id"`
 	Notes         string            `gorm:"column:notes" json:"notes"`
+	EmailSentAt   *time.Time        `gorm:"column:email_sent_at" json:"email_sent_at"`
 	CreatedAt     time.Time         `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt     time.Time         `gorm:"column:updated_at" json:"updated_at"`
 	Player        *Player           `gorm:"foreignKey:PlayerID;references:PlayerID" json:"player,omitempty"`
@@ -43,13 +44,15 @@ func (SOAItem) TableName() string {
 }
 
 type SOAFee struct {
-	FeeID     int       `gorm:"column:fee_id;primaryKey;autoIncrement" json:"fee_id"`
-	Name      string    `gorm:"column:name" json:"name"`
-	Fee       float64   `gorm:"column:fee" json:"fee"`
-	IsActive  bool      `gorm:"column:is_active;default:true" json:"is_active"`
-	CreatedBy *int      `gorm:"column:created_by" json:"created_by"`
-	CreatedAt time.Time `gorm:"column:created_at" json:"created_at"`
-	UpdatedAt time.Time `gorm:"column:updated_at" json:"updated_at"`
+	FeeID       int       `gorm:"column:fee_id;primaryKey;autoIncrement" json:"fee_id"`
+	Name        string    `gorm:"column:name" json:"name"`
+	Fee         float64   `gorm:"column:fee" json:"fee"`
+	BillingType string    `gorm:"column:billing_type;default:fixed" json:"billing_type"`
+	Sessions    *int      `gorm:"column:sessions" json:"sessions"`
+	IsActive    bool      `gorm:"column:is_active;default:true" json:"is_active"`
+	CreatedBy   *int      `gorm:"column:created_by" json:"created_by"`
+	CreatedAt   time.Time `gorm:"column:created_at" json:"created_at"`
+	UpdatedAt   time.Time `gorm:"column:updated_at" json:"updated_at"`
 }
 
 func (SOAFee) TableName() string {

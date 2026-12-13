@@ -25,6 +25,80 @@ func hasSOAFeesTable() bool {
 	return err == nil && cnt > 0
 }
 
+func dbHasColumn(table, column string) bool {
+	var cnt int64
+	err := database.Get().Raw(`
+		SELECT COUNT(*)
+		FROM information_schema.columns
+		WHERE table_schema = 'public'
+		  AND table_name = ?
+		  AND column_name = ?
+	`, table, column).Scan(&cnt).Error
+	return err == nil && cnt > 0
+}
+
+func soaFeeOmitMissingColumns() []string {
+	var omit []string
+	if !dbHasColumn("soa_fees", "billing_type") {
+		omit = append(omit, "billing_type")
+	}
+	if !dbHasColumn("soa_fees", "sessions") {
+		omit = append(omit, "sessions")
+	}
+	return omit
+}
+
+func soaOmitMissingColumns() []string {
+	var omit []string
+	if !dbHasColumn("statements_of_account", "email_sent_at") {
+		omit = append(omit, "email_sent_at")
+	}
+	return omit
+}
+
+func playerOmitMissingColumns() []string {
+	var omit []string
+	if !dbHasColumn("players", "training_fee_id") {
+		omit = append(omit, "training_fee_id")
+	}
+	return omit
+}
+
+func normalizeFeeBillingType(raw string, sessions *int) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "bundle", "package", "fixed_bundle", "monthly_bundle":
+		return "bundle"
+	case "per_session", "per-session", "persession", "session", "drop_in", "drop-in":
+		return "per_session"
+	case "fixed", "one_time", "standard", "other":
+		return "fixed"
+	default:
+		if sessions != nil && *sessions > 1 {
+			return "bundle"
+		}
+		if sessions != nil && *sessions == 1 {
+			return "per_session"
+		}
+		return "fixed"
+	}
+}
+
+func getSOAFeeMap() map[int]models.SOAFee {
+	m := make(map[int]models.SOAFee)
+	if !hasSOAFeesTable() {
+		return m
+	}
+	var fees []models.SOAFee
+	database.Get().Find(&fees)
+	for _, f := range fees {
+		if strings.TrimSpace(f.BillingType) == "" {
+			f.BillingType = normalizeFeeBillingType("", f.Sessions)
+		}
+		m[f.FeeID] = f
+	}
+	return m
+}
+
 func parseFlexibleFloat(raw interface{}) (float64, bool) {
 	switch v := raw.(type) {
 	case float64:
@@ -48,10 +122,23 @@ func parseFlexibleFloat(raw interface{}) (float64, bool) {
 	}
 }
 
-func parseAddFeeBody(c *fiber.Ctx) (name string, fee float64, hasFee bool, isActive *bool, feeID int, err error) {
+type parsedFeeBody struct {
+	Name           string
+	Fee            float64
+	HasFee         bool
+	BillingType    string
+	HasBillingType bool
+	Sessions       *int
+	HasSessions    bool
+	IsActive       *bool
+	FeeID          int
+}
+
+func parseAddFeeBody(c *fiber.Ctx) (parsedFeeBody, error) {
+	var out parsedFeeBody
 	var raw map[string]interface{}
-	if err = json.Unmarshal(c.Body(), &raw); err != nil {
-		return "", 0, false, nil, 0, err
+	if err := json.Unmarshal(c.Body(), &raw); err != nil {
+		return out, err
 	}
 
 	lower := make(map[string]interface{}, len(raw))
@@ -62,7 +149,7 @@ func parseAddFeeBody(c *fiber.Ctx) (name string, fee float64, hasFee bool, isAct
 	for _, key := range []string{"add", "name", "description", "title", "label"} {
 		if val, ok := lower[key]; ok {
 			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
-				name = strings.TrimSpace(s)
+				out.Name = strings.TrimSpace(s)
 				break
 			}
 		}
@@ -71,38 +158,74 @@ func parseAddFeeBody(c *fiber.Ctx) (name string, fee float64, hasFee bool, isAct
 	for _, key := range []string{"fee", "amount", "price", "rate"} {
 		if val, ok := lower[key]; ok {
 			if f, ok := parseFlexibleFloat(val); ok {
-				fee = math.Round(f*100) / 100
-				hasFee = true
+				out.Fee = math.Round(f*100) / 100
+				out.HasFee = true
 				break
 			}
 		}
 	}
 
+	for _, key := range []string{"billing_type", "fee_mode", "type", "mode"} {
+		if val, ok := lower[key]; ok {
+			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
+				out.BillingType = strings.TrimSpace(s)
+				out.HasBillingType = true
+				break
+			}
+		}
+	}
+
+	for _, key := range []string{"sessions", "session_count", "included_sessions"} {
+		if val, ok := lower[key]; ok {
+			out.HasSessions = true
+			if val == nil {
+				out.Sessions = nil
+				break
+			}
+			if s, ok := val.(string); ok && strings.TrimSpace(s) == "" {
+				out.Sessions = nil
+				break
+			}
+			if f, ok := parseFlexibleFloat(val); ok {
+				n := int(math.Round(f))
+				if n > 0 {
+					out.Sessions = &n
+				} else {
+					out.Sessions = nil
+				}
+			}
+			break
+		}
+	}
+
 	if val, ok := lower["is_active"]; ok {
 		if b, ok := val.(bool); ok {
-			isActive = &b
+			out.IsActive = &b
 		}
 	}
 
 	if val, ok := lower["fee_id"]; ok {
 		if f, ok := parseFlexibleFloat(val); ok && f > 0 {
-			feeID = int(f)
+			out.FeeID = int(f)
 		}
 	}
 
-	return name, fee, hasFee, isActive, feeID, nil
+	return out, nil
 }
 
 func formatSOAFee(f models.SOAFee) fiber.Map {
+	bt := normalizeFeeBillingType(f.BillingType, f.Sessions)
 	return fiber.Map{
-		"fee_id":     f.FeeID,
-		"add":        f.Name,
-		"name":       f.Name,
-		"fee":        f.Fee,
-		"is_active":  f.IsActive,
-		"created_by": f.CreatedBy,
-		"created_at": f.CreatedAt,
-		"updated_at": f.UpdatedAt,
+		"fee_id":       f.FeeID,
+		"add":          f.Name,
+		"name":         f.Name,
+		"fee":          f.Fee,
+		"billing_type": bt,
+		"sessions":     f.Sessions,
+		"is_active":    f.IsActive,
+		"created_by":   f.CreatedBy,
+		"created_at":   f.CreatedAt,
+		"updated_at":   f.UpdatedAt,
 	}
 }
 
@@ -143,14 +266,14 @@ func CreateSOAFee(c *fiber.Ctx) error {
 		})
 	}
 
-	name, fee, hasFee, _, _, err := parseAddFeeBody(c)
+	parsed, err := parseAddFeeBody(c)
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
-	if name == "" {
+	if parsed.Name == "" {
 		return c.Status(400).JSON(fiber.Map{"error": "add (fee name) is required"})
 	}
-	if !hasFee || fee < 0 {
+	if !parsed.HasFee || parsed.Fee < 0 {
 		return c.Status(400).JSON(fiber.Map{"error": "fee must be a valid non-negative number"})
 	}
 
@@ -159,16 +282,28 @@ func CreateSOAFee(c *fiber.Ctx) error {
 		createdBy = &uID
 	}
 
-	item := models.SOAFee{
-		Name:      name,
-		Fee:       fee,
-		IsActive:  true,
-		CreatedBy: createdBy,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+	bt := normalizeFeeBillingType(parsed.BillingType, parsed.Sessions)
+	sessionsVal := parsed.Sessions
+	if bt == "fixed" {
+		sessionsVal = nil
 	}
 
-	if err := database.Get().Create(&item).Error; err != nil {
+	item := models.SOAFee{
+		Name:        parsed.Name,
+		Fee:         parsed.Fee,
+		BillingType: bt,
+		Sessions:    sessionsVal,
+		IsActive:    true,
+		CreatedBy:   createdBy,
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
+	}
+
+	q := database.Get()
+	if omit := soaFeeOmitMissingColumns(); len(omit) > 0 {
+		q = q.Omit(omit...)
+	}
+	if err := q.Create(&item).Error; err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -191,26 +326,41 @@ func UpdateSOAFee(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "SOA fee not found"})
 	}
 
-	name, fee, hasFee, isActive, _, err := parseAddFeeBody(c)
+	parsed, err := parseAddFeeBody(c)
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
 
-	if name != "" {
-		item.Name = name
+	if parsed.Name != "" {
+		item.Name = parsed.Name
 	}
-	if hasFee {
-		if fee < 0 {
+	if parsed.HasFee {
+		if parsed.Fee < 0 {
 			return c.Status(400).JSON(fiber.Map{"error": "fee cannot be negative"})
 		}
-		item.Fee = fee
+		item.Fee = parsed.Fee
 	}
-	if isActive != nil {
-		item.IsActive = *isActive
+	if parsed.HasSessions {
+		item.Sessions = parsed.Sessions
+	}
+	if parsed.HasBillingType {
+		item.BillingType = normalizeFeeBillingType(parsed.BillingType, item.Sessions)
+	} else if parsed.HasSessions && strings.TrimSpace(item.BillingType) == "" {
+		item.BillingType = normalizeFeeBillingType("", item.Sessions)
+	}
+	if item.BillingType == "fixed" {
+		item.Sessions = nil
+	}
+	if parsed.IsActive != nil {
+		item.IsActive = *parsed.IsActive
 	}
 	item.UpdatedAt = time.Now()
 
-	if err := db.Save(&item).Error; err != nil {
+	q := db
+	if omit := soaFeeOmitMissingColumns(); len(omit) > 0 {
+		q = q.Omit(omit...)
+	}
+	if err := q.Save(&item).Error; err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -378,6 +528,11 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 		})
 	}
 
+	emailSentAt := soa.EmailSentAt
+	if emailSentAt == nil {
+		emailSentAt = getSOAEmailSentAtMemory(soa.SOAID)
+	}
+
 	return fiber.Map{
 		"soa_id":         soa.SOAID,
 		"soa_number":     soa.SOANumber,
@@ -398,6 +553,8 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 		"status_id":      soa.StatusID,
 		"status":         statusName,
 		"notes":          soa.Notes,
+		"email_sent_at":  emailSentAt,
+		"is_emailed":     emailSentAt != nil,
 		"items":          formattedItems,
 		"payments":       formattedPayments,
 		"created_at":     soa.CreatedAt,
@@ -670,7 +827,11 @@ func CreateSOA(c *fiber.Ctx) error {
 		Notes:         strings.TrimSpace(req.Notes),
 	}
 
-	if err := db.Create(&soa).Error; err != nil {
+	createQ := db
+	if omit := soaOmitMissingColumns(); len(omit) > 0 {
+		createQ = createQ.Omit(omit...)
+	}
+	if err := createQ.Create(&soa).Error; err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -742,10 +903,11 @@ func AddSOAItem(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "SOA not found"})
 	}
 
-	name, fee, hasFee, _, catalogFeeID, err := parseAddFeeBody(c)
+	parsed, err := parseAddFeeBody(c)
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
+	name, fee, hasFee, catalogFeeID := parsed.Name, parsed.Fee, parsed.HasFee, parsed.FeeID
 
 	if catalogFeeID > 0 && hasSOAFeesTable() {
 		var catalog models.SOAFee
@@ -842,7 +1004,11 @@ func UpdateSOA(c *fiber.Ctx) error {
 		soa.StatusID = getRefSeqnumByName(req.Status)
 	}
 	soa.UpdatedAt = time.Now()
-	db.Save(&soa)
+	saveQ := db
+	if omit := soaOmitMissingColumns(); len(omit) > 0 {
+		saveQ = saveQ.Omit(omit...)
+	}
+	saveQ.Save(&soa)
 
 	if len(req.Items) > 0 {
 		catalogReady := hasSOAFeesTable()

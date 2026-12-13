@@ -20,8 +20,31 @@ const defaultOverdueReminderCooldownDays = 3
 var (
 	overdueMu            sync.Mutex
 	overdueSentMemory    = make(map[int]time.Time)
+	soaEmailSentMemory   = make(map[int]time.Time)
 	lastAutoCheckStarted time.Time
 )
+
+func getSOAEmailSentAtMemory(soaID int) *time.Time {
+	overdueMu.Lock()
+	defer overdueMu.Unlock()
+	if t, ok := soaEmailSentMemory[soaID]; ok {
+		copyT := t
+		return &copyT
+	}
+	return nil
+}
+
+func markSOAEmailSentAt(soaID int, sentAt time.Time) {
+	if dbHasColumn("statements_of_account", "email_sent_at") {
+		_ = database.Get().Exec(
+			`UPDATE statements_of_account SET email_sent_at = ? WHERE soa_id = ?`,
+			sentAt, soaID,
+		).Error
+	}
+	overdueMu.Lock()
+	soaEmailSentMemory[soaID] = sentAt
+	overdueMu.Unlock()
+}
 
 func hasLastOverdueEmailColumn() bool {
 	var cnt int64
@@ -144,6 +167,7 @@ func DispatchNewSOAEmail(soa models.StatementOfAccount) int {
 	}
 
 	playerName, dueDate, emailItems := extractSOAEmailPayload(soa)
+	soaID := soa.SOAID
 	soaNum := soa.SOANumber
 	period := soa.BillingPeriod
 	totalAmt := soa.TotalAmount
@@ -169,6 +193,9 @@ func DispatchNewSOAEmail(soa models.StatementOfAccount) int {
 				sent++
 			}
 			time.Sleep(150 * time.Millisecond)
+		}
+		if sent > 0 {
+			markSOAEmailSentAt(soaID, time.Now())
 		}
 		log.Printf("[EMAIL] New SOA %s notifications finished: sent=%d failed=%d", soaNum, sent, failed)
 	}()
@@ -206,6 +233,7 @@ func DispatchRevisedSOAEmail(soa models.StatementOfAccount) int {
 	}
 
 	playerName, dueDate, emailItems := extractSOAEmailPayload(soa)
+	soaID := soa.SOAID
 	soaNum := soa.SOANumber
 	period := soa.BillingPeriod
 	totalAmt := soa.TotalAmount
@@ -235,6 +263,9 @@ func DispatchRevisedSOAEmail(soa models.StatementOfAccount) int {
 				sent++
 			}
 			time.Sleep(150 * time.Millisecond)
+		}
+		if sent > 0 {
+			markSOAEmailSentAt(soaID, time.Now())
 		}
 		log.Printf("[EMAIL] Revised SOA %s notifications finished: sent=%d failed=%d", soaNum, sent, failed)
 	}()
@@ -347,6 +378,10 @@ func SendSOAEmail(c *fiber.Ctx) error {
 		})
 	}
 
+	if sent > 0 {
+		markSOAEmailSentAt(soa.SOAID, time.Now())
+	}
+
 	label := "Statement of Account"
 	if req.Revised {
 		label = "Revised Statement of Account"
@@ -355,6 +390,127 @@ func SendSOAEmail(c *fiber.Ctx) error {
 		"message": fmt.Sprintf("%s email sent to %d parent(s).", label, sent),
 		"sent":    sent,
 		"failed":  failed,
+	})
+}
+
+func SendBulkSOAEmails(c *fiber.Ctx) error {
+	var req struct {
+		SOAIDs        []int  `json:"soa_ids"`
+		BillingPeriod string `json:"billing_period"`
+		OnlyUnsent    *bool  `json:"only_unsent"`
+		Revised       bool   `json:"revised"`
+	}
+	_ = c.BodyParser(&req)
+
+	onlyUnsent := true
+	if req.OnlyUnsent != nil {
+		onlyUnsent = *req.OnlyUnsent
+	}
+
+	db := database.Get()
+	query := db.Model(&models.StatementOfAccount{}).
+		Preload("Player").
+		Preload("Parent.Profile").
+		Preload("Items")
+
+	if len(req.SOAIDs) > 0 {
+		query = query.Where("soa_id IN ?", req.SOAIDs)
+	}
+	if bp := strings.TrimSpace(req.BillingPeriod); bp != "" {
+		query = query.Where("LOWER(billing_period) = LOWER(?)", bp)
+	}
+
+	var soas []models.StatementOfAccount
+	query.Order("soa_id ASC").Find(&soas)
+
+	sentSOAs := 0
+	sentEmails := 0
+	skippedAlreadySent := 0
+	skippedNoEmail := 0
+	failedCount := 0
+	sentNumbers := make([]string, 0)
+
+	for _, soa := range soas {
+		alreadySent := soa.EmailSentAt != nil || getSOAEmailSentAtMemory(soa.SOAID) != nil
+		if onlyUnsent && alreadySent {
+			skippedAlreadySent++
+			continue
+		}
+
+		recipients := collectSOARecipientParents(soa)
+		if len(recipients) == 0 {
+			skippedNoEmail++
+			continue
+		}
+
+		playerName, dueDate, emailItems := extractSOAEmailPayload(soa)
+		soaSentAny := false
+		for _, rec := range recipients {
+			var err error
+			if req.Revised {
+				err = utils.SendRevisedSOAEmail(
+					rec.Email,
+					rec.Name,
+					playerName,
+					soa.SOANumber,
+					soa.BillingPeriod,
+					dueDate,
+					emailItems,
+					soa.TotalAmount,
+					soa.AmountPaid,
+					soa.Balance,
+					soa.Notes,
+				)
+			} else {
+				err = utils.SendNewSOACreatedEmail(
+					rec.Email,
+					rec.Name,
+					playerName,
+					soa.SOANumber,
+					soa.BillingPeriod,
+					dueDate,
+					emailItems,
+					soa.TotalAmount,
+					soa.Notes,
+				)
+			}
+			if err != nil {
+				failedCount++
+				log.Printf("[EMAIL] Bulk SOA %s email failed for %s: %v", soa.SOANumber, rec.Email, err)
+			} else {
+				sentEmails++
+				soaSentAny = true
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+
+		if soaSentAny {
+			markSOAEmailSentAt(soa.SOAID, time.Now())
+			sentSOAs++
+			sentNumbers = append(sentNumbers, soa.SOANumber)
+		}
+	}
+
+	msg := fmt.Sprintf("Sent SOA email for %d statement(s) (%d email(s)).", sentSOAs, sentEmails)
+	if len(soas) == 0 {
+		msg = "No matching Statements of Account found."
+	} else if sentSOAs == 0 && skippedAlreadySent > 0 && skippedNoEmail == 0 && failedCount == 0 {
+		msg = fmt.Sprintf("All %d matching SOA(s) were already emailed.", skippedAlreadySent)
+	} else if sentSOAs == 0 && skippedNoEmail > 0 && failedCount == 0 {
+		msg = fmt.Sprintf("Found %d unsent SOA(s), but no linked parent emails were available.", skippedNoEmail)
+	}
+
+	return c.JSON(fiber.Map{
+		"message": msg,
+		"result": fiber.Map{
+			"checked_count":        len(soas),
+			"sent_soa_count":       sentSOAs,
+			"sent_email_count":     sentEmails,
+			"skipped_already_sent": skippedAlreadySent,
+			"skipped_no_email":     skippedNoEmail,
+			"failed_count":         failedCount,
+			"sent_soa_numbers":     sentNumbers,
+		},
 	})
 }
 
