@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -13,56 +14,236 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-func getOrCreateSOASettings() models.SOASetting {
-	db := database.Get()
-	var s models.SOASetting
-	if err := db.First(&s, 1).Error; err != nil {
-		s = models.SOASetting{
-			SettingID:                            1,
-			TrainingBillingMode:                  "fixed_monthly",
-			MonthlyTrainingFee:                   1500.00,
-			PerSessionFee:                        250.00,
-			DefaultRegistrationFee:               500.00,
-			DefaultJerseyFee:                     800.00,
-			DefaultDueDay:                        15,
-			ScholarExemptTraining:                true,
-			AutoPullTournaments:                  true,
-			RequireParentConsentForTournamentFee: false,
-			UpdatedAt:                            time.Now(),
-		}
-		db.Create(&s)
-	}
-	if s.TrainingBillingMode != "fixed_monthly" && s.TrainingBillingMode != "per_session" {
-		s.TrainingBillingMode = "fixed_monthly"
-	}
-	if s.DefaultDueDay < 1 || s.DefaultDueDay > 31 {
-		s.DefaultDueDay = 15
-	}
-	return s
+func hasSOAFeesTable() bool {
+	var cnt int64
+	err := database.Get().Raw(`
+		SELECT COUNT(*)
+		FROM information_schema.tables
+		WHERE table_schema = 'public'
+		  AND table_name = 'soa_fees'
+	`).Scan(&cnt).Error
+	return err == nil && cnt > 0
 }
 
-func resolveBillingMonth(raw string, dueDay int) (monthISO string, periodLabel string, defaultDueDate string) {
-	cleaned := strings.TrimSpace(raw)
-	if len(cleaned) >= 7 {
-		cleaned = cleaned[:7]
+func parseFlexibleFloat(raw interface{}) (float64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	case string:
+		s := strings.TrimSpace(strings.ReplaceAll(v, ",", ""))
+		if s == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		return f, err == nil
+	default:
+		return 0, false
 	}
-	parsed, err := time.Parse("2006-01", cleaned)
-	if err != nil {
-		nowManila := time.Now().In(manilaTZ)
-		parsed = time.Date(nowManila.Year(), nowManila.Month(), 1, 0, 0, 0, 0, manilaTZ)
-	}
-	monthISO = parsed.Format("2006-01")
-	periodLabel = parsed.Format("January 2006")
+}
 
-	if dueDay < 1 {
-		dueDay = 15
+func parseAddFeeBody(c *fiber.Ctx) (name string, fee float64, hasFee bool, isActive *bool, feeID int, err error) {
+	var raw map[string]interface{}
+	if err = json.Unmarshal(c.Body(), &raw); err != nil {
+		return "", 0, false, nil, 0, err
 	}
-	lastDay := time.Date(parsed.Year(), parsed.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
-	if dueDay > lastDay {
-		dueDay = lastDay
+
+	lower := make(map[string]interface{}, len(raw))
+	for k, v := range raw {
+		lower[strings.ToLower(strings.TrimSpace(k))] = v
 	}
-	defaultDueDate = fmt.Sprintf("%04d-%02d-%02d", parsed.Year(), int(parsed.Month()), dueDay)
-	return
+
+	for _, key := range []string{"add", "name", "description", "title", "label"} {
+		if val, ok := lower[key]; ok {
+			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
+				name = strings.TrimSpace(s)
+				break
+			}
+		}
+	}
+
+	for _, key := range []string{"fee", "amount", "price", "rate"} {
+		if val, ok := lower[key]; ok {
+			if f, ok := parseFlexibleFloat(val); ok {
+				fee = math.Round(f*100) / 100
+				hasFee = true
+				break
+			}
+		}
+	}
+
+	if val, ok := lower["is_active"]; ok {
+		if b, ok := val.(bool); ok {
+			isActive = &b
+		}
+	}
+
+	if val, ok := lower["fee_id"]; ok {
+		if f, ok := parseFlexibleFloat(val); ok && f > 0 {
+			feeID = int(f)
+		}
+	}
+
+	return name, fee, hasFee, isActive, feeID, nil
+}
+
+func formatSOAFee(f models.SOAFee) fiber.Map {
+	return fiber.Map{
+		"fee_id":     f.FeeID,
+		"add":        f.Name,
+		"name":       f.Name,
+		"fee":        f.Fee,
+		"is_active":  f.IsActive,
+		"created_by": f.CreatedBy,
+		"created_at": f.CreatedAt,
+		"updated_at": f.UpdatedAt,
+	}
+}
+
+func GetSOAFees(c *fiber.Ctx) error {
+	if !hasSOAFeesTable() {
+		return c.JSON(fiber.Map{
+			"count":       0,
+			"table_ready": false,
+			"fees":        []fiber.Map{},
+		})
+	}
+
+	db := database.Get()
+	query := db.Model(&models.SOAFee{})
+	if !strings.EqualFold(strings.TrimSpace(c.Query("include_inactive")), "true") {
+		query = query.Where("is_active = ?", true)
+	}
+
+	var fees []models.SOAFee
+	query.Order("fee_id ASC").Find(&fees)
+
+	result := make([]fiber.Map, 0, len(fees))
+	for _, f := range fees {
+		result = append(result, formatSOAFee(f))
+	}
+
+	return c.JSON(fiber.Map{
+		"count":       len(result),
+		"table_ready": true,
+		"fees":        result,
+	})
+}
+
+func CreateSOAFee(c *fiber.Ctx) error {
+	if !hasSOAFeesTable() {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "soa_fees table is not created yet in the database. Please run the soa_fees SQL in AlabDB first.",
+		})
+	}
+
+	name, fee, hasFee, _, _, err := parseAddFeeBody(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if name == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "add (fee name) is required"})
+	}
+	if !hasFee || fee < 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "fee must be a valid non-negative number"})
+	}
+
+	var createdBy *int
+	if uID, ok := c.Locals("user_id").(int); ok && uID > 0 {
+		createdBy = &uID
+	}
+
+	item := models.SOAFee{
+		Name:      name,
+		Fee:       fee,
+		IsActive:  true,
+		CreatedBy: createdBy,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+
+	if err := database.Get().Create(&item).Error; err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(201).JSON(fiber.Map{
+		"message": "SOA fee added",
+		"data":    formatSOAFee(item),
+	})
+}
+
+func UpdateSOAFee(c *fiber.Ctx) error {
+	if !hasSOAFeesTable() {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "soa_fees table is not created yet in the database.",
+		})
+	}
+
+	db := database.Get()
+	var item models.SOAFee
+	if err := db.First(&item, c.Params("fee_id")).Error; err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "SOA fee not found"})
+	}
+
+	name, fee, hasFee, isActive, _, err := parseAddFeeBody(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+
+	if name != "" {
+		item.Name = name
+	}
+	if hasFee {
+		if fee < 0 {
+			return c.Status(400).JSON(fiber.Map{"error": "fee cannot be negative"})
+		}
+		item.Fee = fee
+	}
+	if isActive != nil {
+		item.IsActive = *isActive
+	}
+	item.UpdatedAt = time.Now()
+
+	if err := db.Save(&item).Error; err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{
+		"message": "SOA fee updated",
+		"data":    formatSOAFee(item),
+	})
+}
+
+func DeleteSOAFee(c *fiber.Ctx) error {
+	if !hasSOAFeesTable() {
+		return c.Status(503).JSON(fiber.Map{
+			"error": "soa_fees table is not created yet in the database.",
+		})
+	}
+
+	feeID, err := strconv.Atoi(c.Params("fee_id"))
+	if err != nil || feeID <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid fee_id"})
+	}
+
+	res := database.Get().Where("fee_id = ?", feeID).Delete(&models.SOAFee{})
+	if res.Error != nil {
+		return c.Status(500).JSON(fiber.Map{"error": res.Error.Error()})
+	}
+	if res.RowsAffected == 0 {
+		return c.Status(404).JSON(fiber.Map{"error": "SOA fee not found"})
+	}
+
+	return c.JSON(fiber.Map{
+		"message": "SOA fee deleted",
+		"fee_id":  feeID,
+	})
 }
 
 func buildSOANumber(playerID int) string {
@@ -167,7 +348,9 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 			"fee_type_id":   it.FeeTypeID,
 			"fee_type":      feeTypeName,
 			"tournament_id": it.TournamentID,
+			"add":           it.Description,
 			"description":   it.Description,
+			"fee":           it.Amount,
 			"amount":        it.Amount,
 			"created_at":    it.CreatedAt,
 		})
@@ -219,472 +402,6 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 		"payments":       formattedPayments,
 		"created_at":     soa.CreatedAt,
 	}
-}
-
-type computedSOAItem struct {
-	FeeTypeID    int     `json:"fee_type_id"`
-	FeeType      string  `json:"fee_type"`
-	TournamentID *int    `json:"tournament_id,omitempty"`
-	Description  string  `json:"description"`
-	Amount       float64 `json:"amount"`
-	IsWaived     bool    `json:"is_waived"`
-	WaivedAmount float64 `json:"waived_amount"`
-}
-
-type computedTournamentFee struct {
-	TournamentID    int     `json:"tournament_id"`
-	Title           string  `json:"title"`
-	StartDate       string  `json:"start_date"`
-	RegistrationFee float64 `json:"registration_fee"`
-	ParentConsent   bool    `json:"parent_consent"`
-	AlreadyBilled   bool    `json:"already_billed"`
-	Included        bool    `json:"included"`
-}
-
-type playerSOAPreview struct {
-	PlayerID            int                     `json:"player_id"`
-	PlayerName          string                  `json:"player_name"`
-	AgeCategory         string                  `json:"age_category"`
-	JerseyNumber        *int                    `json:"jersey_number"`
-	IsScholar           bool                    `json:"is_scholar"`
-	PlayerType          string                  `json:"player_type"`
-	ParentUserID        *int                    `json:"parent_user_id"`
-	ParentName          string                  `json:"parent_name"`
-	Month               string                  `json:"month"`
-	BillingPeriod       string                  `json:"billing_period"`
-	DueDate             string                  `json:"due_date"`
-	BillingMode         string                  `json:"billing_mode"`
-	PresentSessions     int                     `json:"present_sessions"`
-	TrainingFee         float64                 `json:"training_fee"`
-	TrainingWaived      bool                    `json:"training_waived"`
-	TrainingWaivedValue float64                 `json:"training_waived_value"`
-	TournamentFeesTotal float64                 `json:"tournament_fees_total"`
-	TotalAmount         float64                 `json:"total_amount"`
-	ExistingSOAID       *int                    `json:"existing_soa_id"`
-	ExistingSOANumber   string                  `json:"existing_soa_number"`
-	Tournaments         []computedTournamentFee `json:"tournaments"`
-	Items               []computedSOAItem       `json:"items"`
-}
-
-func computePlayerMonthlySOA(player models.Player, monthISO, periodLabel, defaultDueDate string, settings models.SOASetting, refMap map[int]string) playerSOAPreview {
-	db := database.Get()
-
-	var presentCount int64
-	db.Table("player_attendance").
-		Joins("JOIN training_sessions ON training_sessions.session_id = player_attendance.session_id").
-		Where("player_attendance.player_id = ?", player.PlayerID).
-		Where("TO_CHAR(training_sessions.session_date, 'YYYY-MM') = ?", monthISO).
-		Where("player_attendance.status_id IN ?", []int{32, 34}).
-		Count(&presentCount)
-
-	baseTrainingFee := settings.MonthlyTrainingFee
-	if settings.TrainingBillingMode == "per_session" {
-		baseTrainingFee = math.Round(float64(presentCount)*settings.PerSessionFee*100) / 100
-	}
-
-	items := make([]computedSOAItem, 0)
-	trainingFee := baseTrainingFee
-	trainingWaived := false
-	trainingWaivedValue := 0.0
-
-	if player.IsScholar && settings.ScholarExemptTraining {
-		trainingFee = 0
-		trainingWaived = true
-		trainingWaivedValue = baseTrainingFee
-		items = append(items, computedSOAItem{
-			FeeTypeID:    models.RefFeeMonthlyTraining,
-			FeeType:      "Monthly Training Fee",
-			Description:  fmt.Sprintf("Monthly Training Fee — %s (Full Scholar — Waived)", periodLabel),
-			Amount:       0,
-			IsWaived:     true,
-			WaivedAmount: baseTrainingFee,
-		})
-	} else {
-		desc := fmt.Sprintf("Monthly Training Fee — %s", periodLabel)
-		if settings.TrainingBillingMode == "per_session" {
-			desc = fmt.Sprintf("Training Fee — %s (%d session(s) × ₱%.2f)", periodLabel, presentCount, settings.PerSessionFee)
-		}
-		items = append(items, computedSOAItem{
-			FeeTypeID:   models.RefFeeMonthlyTraining,
-			FeeType:     "Monthly Training Fee",
-			Description: desc,
-			Amount:      trainingFee,
-		})
-	}
-
-	var billedTIDs []int
-	db.Table("soa_items").
-		Joins("JOIN statements_of_account ON statements_of_account.soa_id = soa_items.soa_id").
-		Where("statements_of_account.player_id = ? AND soa_items.tournament_id IS NOT NULL", player.PlayerID).
-		Pluck("soa_items.tournament_id", &billedTIDs)
-	billedSet := make(map[int]bool, len(billedTIDs))
-	for _, tid := range billedTIDs {
-		billedSet[tid] = true
-	}
-
-	type rosterRow struct {
-		TournamentID    int
-		Title           string
-		StartDate       string
-		RegistrationFee float64
-		ParentConsent   bool
-	}
-	var rostered []rosterRow
-	db.Table("tournament_rosters").
-		Select("tournaments.tournament_id, tournaments.title, TO_CHAR(tournaments.start_date, 'YYYY-MM-DD') AS start_date, tournaments.registration_fee, tournament_rosters.parent_consent").
-		Joins("JOIN tournaments ON tournaments.tournament_id = tournament_rosters.tournament_id").
-		Where("tournament_rosters.player_id = ?", player.PlayerID).
-		Where("NOT (tournament_rosters.parent_consent = FALSE AND LOWER(COALESCE(tournament_rosters.remarks, '')) LIKE '%declined%')").
-		Where("tournaments.registration_fee > 0").
-		Where("COALESCE(tournaments.status_id, 0) != ?", models.RefTournamentCancelled).
-		Where("TO_CHAR(tournaments.start_date, 'YYYY-MM') = ?", monthISO).
-		Order("tournaments.start_date ASC").
-		Scan(&rostered)
-
-	tournaments := make([]computedTournamentFee, 0, len(rostered))
-	tournamentTotal := 0.0
-	for _, r := range rostered {
-		alreadyBilled := billedSet[r.TournamentID]
-		consentOK := !settings.RequireParentConsentForTournamentFee || r.ParentConsent
-		included := settings.AutoPullTournaments && !alreadyBilled && consentOK
-
-		tournaments = append(tournaments, computedTournamentFee{
-			TournamentID:    r.TournamentID,
-			Title:           r.Title,
-			StartDate:       r.StartDate,
-			RegistrationFee: r.RegistrationFee,
-			ParentConsent:   r.ParentConsent,
-			AlreadyBilled:   alreadyBilled,
-			Included:        included,
-		})
-
-		if included {
-			tidCopy := r.TournamentID
-			items = append(items, computedSOAItem{
-				FeeTypeID:    models.RefFeeTournament,
-				FeeType:      "Tournament Fee",
-				TournamentID: &tidCopy,
-				Description:  fmt.Sprintf("Tournament Fee — %s", r.Title),
-				Amount:       r.RegistrationFee,
-			})
-			tournamentTotal += r.RegistrationFee
-		}
-	}
-
-	var parentUserID *int
-	parentName := ""
-	var link models.ParentPlayer
-	if err := db.Where("player_id = ?", player.PlayerID).First(&link).Error; err == nil {
-		pidCopy := link.ParentUserID
-		parentUserID = &pidCopy
-		var parent models.User
-		if err := db.Preload("Profile").First(&parent, link.ParentUserID).Error; err == nil {
-			if parent.Profile != nil {
-				parentName = strings.TrimSpace(parent.Profile.FirstName + " " + parent.Profile.LastName)
-			}
-			if parentName == "" {
-				parentName = parent.Username
-			}
-		}
-	}
-
-	var existingSOA models.StatementOfAccount
-	var existingSOAID *int
-	existingSOANumber := ""
-	if err := db.Where("player_id = ? AND LOWER(TRIM(billing_period)) = LOWER(?)", player.PlayerID, periodLabel).First(&existingSOA).Error; err == nil {
-		idCopy := existingSOA.SOAID
-		existingSOAID = &idCopy
-		existingSOANumber = existingSOA.SOANumber
-	}
-
-	ageCategory := ""
-	if player.AgeCategoryID != nil {
-		ageCategory = refMap[*player.AgeCategoryID]
-	}
-	playerType := "Regular"
-	if player.IsScholar {
-		playerType = "Full Scholar"
-	}
-
-	totalAmount := math.Round((trainingFee+tournamentTotal)*100) / 100
-
-	return playerSOAPreview{
-		PlayerID:            player.PlayerID,
-		PlayerName:          strings.TrimSpace(player.FirstName + " " + player.LastName),
-		AgeCategory:         ageCategory,
-		JerseyNumber:        player.JerseyNumber,
-		IsScholar:           player.IsScholar,
-		PlayerType:          playerType,
-		ParentUserID:        parentUserID,
-		ParentName:          parentName,
-		Month:               monthISO,
-		BillingPeriod:       periodLabel,
-		DueDate:             defaultDueDate,
-		BillingMode:         settings.TrainingBillingMode,
-		PresentSessions:     int(presentCount),
-		TrainingFee:         trainingFee,
-		TrainingWaived:      trainingWaived,
-		TrainingWaivedValue: trainingWaivedValue,
-		TournamentFeesTotal: math.Round(tournamentTotal*100) / 100,
-		TotalAmount:         totalAmount,
-		ExistingSOAID:       existingSOAID,
-		ExistingSOANumber:   existingSOANumber,
-		Tournaments:         tournaments,
-		Items:               items,
-	}
-}
-
-func GetSOASettings(c *fiber.Ctx) error {
-	settings := getOrCreateSOASettings()
-	return c.JSON(fiber.Map{
-		"settings": settings,
-	})
-}
-
-func UpdateSOASettings(c *fiber.Ctx) error {
-	var req struct {
-		TrainingBillingMode                  *string  `json:"training_billing_mode"`
-		MonthlyTrainingFee                   *float64 `json:"monthly_training_fee"`
-		PerSessionFee                        *float64 `json:"per_session_fee"`
-		DefaultRegistrationFee               *float64 `json:"default_registration_fee"`
-		DefaultJerseyFee                     *float64 `json:"default_jersey_fee"`
-		DefaultDueDay                        *int     `json:"default_due_day"`
-		ScholarExemptTraining                *bool    `json:"scholar_exempt_training"`
-		AutoPullTournaments                  *bool    `json:"auto_pull_tournaments"`
-		RequireParentConsentForTournamentFee *bool    `json:"require_parent_consent_for_tournament_fee"`
-	}
-
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
-	}
-
-	s := getOrCreateSOASettings()
-
-	if req.TrainingBillingMode != nil {
-		mode := strings.TrimSpace(*req.TrainingBillingMode)
-		if mode != "fixed_monthly" && mode != "per_session" {
-			return c.Status(400).JSON(fiber.Map{"error": "training_billing_mode must be 'fixed_monthly' or 'per_session'"})
-		}
-		s.TrainingBillingMode = mode
-	}
-	if req.MonthlyTrainingFee != nil {
-		if *req.MonthlyTrainingFee < 0 {
-			return c.Status(400).JSON(fiber.Map{"error": "monthly_training_fee cannot be negative"})
-		}
-		s.MonthlyTrainingFee = math.Round(*req.MonthlyTrainingFee*100) / 100
-	}
-	if req.PerSessionFee != nil {
-		if *req.PerSessionFee < 0 {
-			return c.Status(400).JSON(fiber.Map{"error": "per_session_fee cannot be negative"})
-		}
-		s.PerSessionFee = math.Round(*req.PerSessionFee*100) / 100
-	}
-	if req.DefaultRegistrationFee != nil {
-		if *req.DefaultRegistrationFee < 0 {
-			return c.Status(400).JSON(fiber.Map{"error": "default_registration_fee cannot be negative"})
-		}
-		s.DefaultRegistrationFee = math.Round(*req.DefaultRegistrationFee*100) / 100
-	}
-	if req.DefaultJerseyFee != nil {
-		if *req.DefaultJerseyFee < 0 {
-			return c.Status(400).JSON(fiber.Map{"error": "default_jersey_fee cannot be negative"})
-		}
-		s.DefaultJerseyFee = math.Round(*req.DefaultJerseyFee*100) / 100
-	}
-	if req.DefaultDueDay != nil {
-		if *req.DefaultDueDay < 1 || *req.DefaultDueDay > 31 {
-			return c.Status(400).JSON(fiber.Map{"error": "default_due_day must be between 1 and 31"})
-		}
-		s.DefaultDueDay = *req.DefaultDueDay
-	}
-	if req.ScholarExemptTraining != nil {
-		s.ScholarExemptTraining = *req.ScholarExemptTraining
-	}
-	if req.AutoPullTournaments != nil {
-		s.AutoPullTournaments = *req.AutoPullTournaments
-	}
-	if req.RequireParentConsentForTournamentFee != nil {
-		s.RequireParentConsentForTournamentFee = *req.RequireParentConsentForTournamentFee
-	}
-
-	if uID, ok := c.Locals("user_id").(int); ok && uID > 0 {
-		s.UpdatedBy = &uID
-	}
-	s.UpdatedAt = time.Now()
-
-	if err := database.Get().Save(&s).Error; err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.JSON(fiber.Map{
-		"message":  "SOA fee settings updated",
-		"settings": s,
-	})
-}
-
-func ComputeSOAPreview(c *fiber.Ctx) error {
-	settings := getOrCreateSOASettings()
-	monthISO, periodLabel, defaultDueDate := resolveBillingMonth(c.Query("month"), settings.DefaultDueDay)
-	refMap := getRefMap()
-	db := database.Get()
-
-	playerParam := strings.TrimSpace(c.Query("player_id"))
-	if playerParam == "" {
-		playerParam = strings.TrimSpace(c.Query("player_user_id"))
-	}
-
-	if playerParam != "" {
-		pid, err := strconv.Atoi(playerParam)
-		if err != nil || pid <= 0 {
-			return c.Status(400).JSON(fiber.Map{"error": "Invalid player_id"})
-		}
-		var player models.Player
-		if err := db.First(&player, pid).Error; err != nil {
-			return c.Status(404).JSON(fiber.Map{"error": "Player not found"})
-		}
-		preview := computePlayerMonthlySOA(player, monthISO, periodLabel, defaultDueDate, settings, refMap)
-		return c.JSON(fiber.Map{
-			"month":          monthISO,
-			"billing_period": periodLabel,
-			"due_date":       defaultDueDate,
-			"settings":       settings,
-			"preview":        preview,
-			"previews":       []playerSOAPreview{preview},
-		})
-	}
-
-	var players []models.Player
-	db.Order("last_name ASC, first_name ASC").Find(&players)
-
-	previews := make([]playerSOAPreview, 0, len(players))
-	totalExpected := 0.0
-	alreadyBilledCount := 0
-	scholarCount := 0
-	for _, p := range players {
-		prev := computePlayerMonthlySOA(p, monthISO, periodLabel, defaultDueDate, settings, refMap)
-		previews = append(previews, prev)
-		if prev.IsScholar {
-			scholarCount++
-		}
-		if prev.ExistingSOAID != nil {
-			alreadyBilledCount++
-		} else {
-			totalExpected += prev.TotalAmount
-		}
-	}
-
-	return c.JSON(fiber.Map{
-		"month":                monthISO,
-		"billing_period":       periodLabel,
-		"due_date":             defaultDueDate,
-		"settings":             settings,
-		"total_players":        len(previews),
-		"scholar_count":        scholarCount,
-		"already_billed_count": alreadyBilledCount,
-		"estimated_total":      math.Round(totalExpected*100) / 100,
-		"previews":             previews,
-	})
-}
-
-func GenerateMonthlySOAs(c *fiber.Ctx) error {
-	var req struct {
-		Month         string `json:"month"`
-		DueDate       string `json:"due_date"`
-		PlayerIDs     []int  `json:"player_ids"`
-		SkipZeroTotal bool   `json:"skip_zero_total"`
-		Notes         string `json:"notes"`
-	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
-	}
-
-	settings := getOrCreateSOASettings()
-	monthISO, periodLabel, defaultDueDate := resolveBillingMonth(req.Month, settings.DefaultDueDay)
-	dueDate := normalizeISODate(req.DueDate)
-	if dueDate == "" {
-		dueDate = defaultDueDate
-	}
-
-	db := database.Get()
-	var players []models.Player
-	query := db.Order("last_name ASC, first_name ASC")
-	if len(req.PlayerIDs) > 0 {
-		query = query.Where("player_id IN ?", req.PlayerIDs)
-	}
-	query.Find(&players)
-
-	refMap := getRefMap()
-	createdSOAs := make([]fiber.Map, 0)
-	skippedExisting := 0
-	skippedZero := 0
-
-	for _, p := range players {
-		prev := computePlayerMonthlySOA(p, monthISO, periodLabel, dueDate, settings, refMap)
-		if prev.ExistingSOAID != nil {
-			skippedExisting++
-			continue
-		}
-		if req.SkipZeroTotal && prev.TotalAmount <= 0 {
-			skippedZero++
-			continue
-		}
-
-		statusID := models.RefSOAUnpaid
-		if prev.TotalAmount <= 0 {
-			statusID = models.RefSOAPaid
-		}
-		notes := strings.TrimSpace(req.Notes)
-		if notes == "" && prev.TrainingWaived {
-			notes = "Full Scholar — Training fee waived."
-		}
-
-		soa := models.StatementOfAccount{
-			SOANumber:     buildSOANumber(p.PlayerID),
-			PlayerID:      p.PlayerID,
-			ParentUserID:  prev.ParentUserID,
-			BillingPeriod: periodLabel,
-			DueDate:       dueDate,
-			TotalAmount:   prev.TotalAmount,
-			AmountPaid:    0,
-			Balance:       prev.TotalAmount,
-			StatusID:      &statusID,
-			Notes:         notes,
-		}
-		if err := db.Create(&soa).Error; err != nil {
-			continue
-		}
-
-		for _, it := range prev.Items {
-			ftID := it.FeeTypeID
-			db.Create(&models.SOAItem{
-				SOAID:        soa.SOAID,
-				FeeTypeID:    &ftID,
-				TournamentID: it.TournamentID,
-				Description:  it.Description,
-				Amount:       it.Amount,
-			})
-		}
-
-		recalculateSOA(soa.SOAID)
-		db.Preload("Player").
-			Preload("Parent.Profile").
-			Preload("Status").
-			Preload("Items.FeeType").
-			Preload("Payments.PaymentMethod").
-			First(&soa, soa.SOAID)
-
-		createdSOAs = append(createdSOAs, formatSOAResponse(soa, refMap))
-	}
-
-	return c.Status(201).JSON(fiber.Map{
-		"message":          fmt.Sprintf("Generated %d monthly SOA(s) for %s", len(createdSOAs), periodLabel),
-		"month":            monthISO,
-		"billing_period":   periodLabel,
-		"created_count":    len(createdSOAs),
-		"skipped_existing": skippedExisting,
-		"skipped_zero":     skippedZero,
-		"soas":             createdSOAs,
-	})
 }
 
 func GetSOAs(c *fiber.Ctx) error {
@@ -824,22 +541,68 @@ func GetPlayerSOAs(c *fiber.Ctx) error {
 	})
 }
 
+type soaItemInput struct {
+	FeeID        int      `json:"fee_id"`
+	FeeTypeID    *int     `json:"fee_type_id"`
+	FeeType      string   `json:"fee_type"`
+	TournamentID *int     `json:"tournament_id"`
+	Add          string   `json:"add"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Fee          *float64 `json:"fee"`
+	Amount       *float64 `json:"amount"`
+}
+
+func resolveSOAItemInput(it soaItemInput, catalogReady bool) (desc string, amount float64, feeTypeID *int) {
+	desc = strings.TrimSpace(it.Description)
+	if desc == "" {
+		desc = strings.TrimSpace(it.Add)
+	}
+	if desc == "" {
+		desc = strings.TrimSpace(it.Name)
+	}
+
+	hasAmt := false
+	if it.Amount != nil {
+		amount = *it.Amount
+		hasAmt = true
+	} else if it.Fee != nil {
+		amount = *it.Fee
+		hasAmt = true
+	}
+
+	if it.FeeID > 0 && catalogReady {
+		var cat models.SOAFee
+		if err := database.Get().First(&cat, it.FeeID).Error; err == nil {
+			if desc == "" {
+				desc = cat.Name
+			}
+			if !hasAmt {
+				amount = cat.Fee
+			}
+		}
+	}
+
+	feeTypeID = it.FeeTypeID
+	if feeTypeID == nil && strings.TrimSpace(it.FeeType) != "" {
+		feeTypeID = getRefSeqnumByName(it.FeeType)
+	}
+	if feeTypeID == nil && desc != "" {
+		feeTypeID = getRefSeqnumByName(desc)
+	}
+	return desc, math.Max(0, math.Round(amount*100)/100), feeTypeID
+}
+
 func CreateSOA(c *fiber.Ctx) error {
 	var req struct {
-		SOANumber     string `json:"soa_number"`
-		PlayerID      int    `json:"player_id"`
-		PlayerUserID  int    `json:"player_user_id"`
-		ParentUserID  *int   `json:"parent_user_id"`
-		BillingPeriod string `json:"billing_period"`
-		DueDate       string `json:"due_date"`
-		Notes         string `json:"notes"`
-		Items         []struct {
-			FeeTypeID    *int    `json:"fee_type_id"`
-			FeeType      string  `json:"fee_type"`
-			TournamentID *int    `json:"tournament_id"`
-			Description  string  `json:"description"`
-			Amount       float64 `json:"amount"`
-		} `json:"items"`
+		SOANumber     string         `json:"soa_number"`
+		PlayerID      int            `json:"player_id"`
+		PlayerUserID  int            `json:"player_user_id"`
+		ParentUserID  *int           `json:"parent_user_id"`
+		BillingPeriod string         `json:"billing_period"`
+		DueDate       string         `json:"due_date"`
+		Notes         string         `json:"notes"`
+		Items         []soaItemInput `json:"items"`
 	}
 
 	if err := c.BodyParser(&req); err != nil {
@@ -871,15 +634,28 @@ func CreateSOA(c *fiber.Ctx) error {
 		soaNumber = buildSOANumber(pid)
 	}
 
+	catalogReady := hasSOAFeesTable()
+	resolvedItems := make([]models.SOAItem, 0, len(req.Items))
 	totalAmount := 0.0
 	for _, it := range req.Items {
-		totalAmount += it.Amount
+		desc, amt, ftID := resolveSOAItemInput(it, catalogReady)
+		if desc == "" {
+			continue
+		}
+		totalAmount += amt
+		resolvedItems = append(resolvedItems, models.SOAItem{
+			FeeTypeID:    ftID,
+			TournamentID: it.TournamentID,
+			Description:  desc,
+			Amount:       amt,
+		})
 	}
 
 	statusID := models.RefSOAUnpaid
 	if totalAmount <= 0 {
 		statusID = models.RefSOAPaid
 	}
+
 	soa := models.StatementOfAccount{
 		SOANumber:     soaNumber,
 		PlayerID:      pid,
@@ -897,18 +673,8 @@ func CreateSOA(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	for _, it := range req.Items {
-		feeTypeID := it.FeeTypeID
-		if feeTypeID == nil && strings.TrimSpace(it.FeeType) != "" {
-			feeTypeID = getRefSeqnumByName(it.FeeType)
-		}
-		item := models.SOAItem{
-			SOAID:        soa.SOAID,
-			FeeTypeID:    feeTypeID,
-			TournamentID: it.TournamentID,
-			Description:  strings.TrimSpace(it.Description),
-			Amount:       it.Amount,
-		}
+	for _, item := range resolvedItems {
+		item.SOAID = soa.SOAID
 		db.Create(&item)
 	}
 
@@ -927,6 +693,65 @@ func CreateSOA(c *fiber.Ctx) error {
 	})
 }
 
+func AddSOAItem(c *fiber.Ctx) error {
+	db := database.Get()
+	var soa models.StatementOfAccount
+	if err := db.First(&soa, c.Params("id")).Error; err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "SOA not found"})
+	}
+
+	name, fee, hasFee, _, catalogFeeID, err := parseAddFeeBody(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+
+	if catalogFeeID > 0 && hasSOAFeesTable() {
+		var catalog models.SOAFee
+		if err := db.First(&catalog, catalogFeeID).Error; err == nil {
+			if name == "" {
+				name = catalog.Name
+			}
+			if !hasFee {
+				fee = catalog.Fee
+				hasFee = true
+			}
+		}
+	}
+
+	if name == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "add (fee name) is required"})
+	}
+	if !hasFee || fee < 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "fee must be a valid non-negative number"})
+	}
+
+	feeTypeID := getRefSeqnumByName(name)
+	item := models.SOAItem{
+		SOAID:       soa.SOAID,
+		FeeTypeID:   feeTypeID,
+		Description: name,
+		Amount:      fee,
+	}
+	if err := db.Create(&item).Error; err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	recalculateSOA(soa.SOAID)
+
+	db.Preload("Player").
+		Preload("Parent.Profile").
+		Preload("Status").
+		Preload("Items.FeeType").
+		Preload("Payments.PaymentMethod").
+		First(&soa, soa.SOAID)
+
+	return c.Status(201).JSON(fiber.Map{
+		"message": "Fee added to SOA",
+		"item":    item,
+		"soa":     formatSOAResponse(soa, getRefMap()),
+	})
+}
+
 func UpdateSOA(c *fiber.Ctx) error {
 	db := database.Get()
 	var soa models.StatementOfAccount
@@ -935,18 +760,12 @@ func UpdateSOA(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		BillingPeriod string `json:"billing_period"`
-		DueDate       string `json:"due_date"`
-		Status        string `json:"status"`
-		StatusID      *int   `json:"status_id"`
-		Notes         string `json:"notes"`
-		Items         []struct {
-			FeeTypeID    *int    `json:"fee_type_id"`
-			FeeType      string  `json:"fee_type"`
-			TournamentID *int    `json:"tournament_id"`
-			Description  string  `json:"description"`
-			Amount       float64 `json:"amount"`
-		} `json:"items"`
+		BillingPeriod string         `json:"billing_period"`
+		DueDate       string         `json:"due_date"`
+		Status        string         `json:"status"`
+		StatusID      *int           `json:"status_id"`
+		Notes         string         `json:"notes"`
+		Items         []soaItemInput `json:"items"`
 	}
 
 	if err := c.BodyParser(&req); err != nil {
@@ -971,18 +790,19 @@ func UpdateSOA(c *fiber.Ctx) error {
 	db.Save(&soa)
 
 	if len(req.Items) > 0 {
+		catalogReady := hasSOAFeesTable()
 		db.Where("soa_id = ?", soa.SOAID).Delete(&models.SOAItem{})
 		for _, it := range req.Items {
-			feeTypeID := it.FeeTypeID
-			if feeTypeID == nil && strings.TrimSpace(it.FeeType) != "" {
-				feeTypeID = getRefSeqnumByName(it.FeeType)
+			desc, amt, ftID := resolveSOAItemInput(it, catalogReady)
+			if desc == "" {
+				continue
 			}
 			db.Create(&models.SOAItem{
 				SOAID:        soa.SOAID,
-				FeeTypeID:    feeTypeID,
+				FeeTypeID:    ftID,
 				TournamentID: it.TournamentID,
-				Description:  strings.TrimSpace(it.Description),
-				Amount:       it.Amount,
+				Description:  desc,
+				Amount:       amt,
 			})
 		}
 		recalculateSOA(soa.SOAID)

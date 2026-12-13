@@ -42,23 +42,18 @@ func (SOAItem) TableName() string {
 	return "soa_items"
 }
 
-type SOASetting struct {
-	SettingID                            int       `gorm:"column:setting_id;primaryKey;autoIncrement" json:"setting_id"`
-	TrainingBillingMode                  string    `gorm:"column:training_billing_mode" json:"training_billing_mode"`
-	MonthlyTrainingFee                   float64   `gorm:"column:monthly_training_fee" json:"monthly_training_fee"`
-	PerSessionFee                        float64   `gorm:"column:per_session_fee" json:"per_session_fee"`
-	DefaultRegistrationFee               float64   `gorm:"column:default_registration_fee" json:"default_registration_fee"`
-	DefaultJerseyFee                     float64   `gorm:"column:default_jersey_fee" json:"default_jersey_fee"`
-	DefaultDueDay                        int       `gorm:"column:default_due_day" json:"default_due_day"`
-	ScholarExemptTraining                bool      `gorm:"column:scholar_exempt_training" json:"scholar_exempt_training"`
-	AutoPullTournaments                  bool      `gorm:"column:auto_pull_tournaments" json:"auto_pull_tournaments"`
-	RequireParentConsentForTournamentFee bool      `gorm:"column:require_parent_consent_for_tournament_fee" json:"require_parent_consent_for_tournament_fee"`
-	UpdatedBy                            *int      `gorm:"column:updated_by" json:"updated_by"`
-	UpdatedAt                            time.Time `gorm:"column:updated_at" json:"updated_at"`
+type SOAFee struct {
+	FeeID     int       `gorm:"column:fee_id;primaryKey;autoIncrement" json:"fee_id"`
+	Name      string    `gorm:"column:name" json:"name"`
+	Fee       float64   `gorm:"column:fee" json:"fee"`
+	IsActive  bool      `gorm:"column:is_active;default:true" json:"is_active"`
+	CreatedBy *int      `gorm:"column:created_by" json:"created_by"`
+	CreatedAt time.Time `gorm:"column:created_at" json:"created_at"`
+	UpdatedAt time.Time `gorm:"column:updated_at" json:"updated_at"`
 }
 
-func (SOASetting) TableName() string {
-	return "soa_settings"
+func (SOAFee) TableName() string {
+	return "soa_fees"
 }
 
 type SOAPayment struct {

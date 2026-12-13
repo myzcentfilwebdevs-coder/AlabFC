@@ -210,42 +210,6 @@ func Connect(name string, cfg Config) (*gorm.DB, error) {
 	clients[name] = db
 	mu.Unlock()
 
-	_ = db.Exec(`ALTER TABLE players ADD COLUMN IF NOT EXISTS is_scholar BOOLEAN NOT NULL DEFAULT FALSE`).Error
-	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS age_category_ids TEXT`).Error
-	_ = db.Exec(`ALTER TABLE training_sessions ADD COLUMN IF NOT EXISTS remarks TEXT`).Error
-	_ = db.Exec(`
-		CREATE TABLE IF NOT EXISTS coach_attendance (
-			coach_attendance_id SERIAL PRIMARY KEY,
-			session_id INTEGER NOT NULL REFERENCES training_sessions(session_id) ON DELETE CASCADE,
-			coach_user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
-			status_id INTEGER REFERENCES genericreference(seqnum),
-			check_in_time TIMESTAMPTZ,
-			remarks TEXT,
-			recorded_by INTEGER REFERENCES users(user_id) ON DELETE SET NULL,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			UNIQUE(session_id, coach_user_id)
-		)
-	`).Error
-
-	_ = db.Exec(`ALTER TABLE soa_items ADD COLUMN IF NOT EXISTS tournament_id INTEGER REFERENCES tournaments(tournament_id) ON DELETE SET NULL`).Error
-	_ = db.Exec(`
-		CREATE TABLE IF NOT EXISTS soa_settings (
-			setting_id SERIAL PRIMARY KEY,
-			training_billing_mode VARCHAR(30) NOT NULL DEFAULT 'fixed_monthly',
-			monthly_training_fee NUMERIC(10, 2) NOT NULL DEFAULT 1500.00,
-			per_session_fee NUMERIC(10, 2) NOT NULL DEFAULT 250.00,
-			default_registration_fee NUMERIC(10, 2) NOT NULL DEFAULT 500.00,
-			default_jersey_fee NUMERIC(10, 2) NOT NULL DEFAULT 800.00,
-			default_due_day INTEGER NOT NULL DEFAULT 15,
-			scholar_exempt_training BOOLEAN NOT NULL DEFAULT TRUE,
-			auto_pull_tournaments BOOLEAN NOT NULL DEFAULT TRUE,
-			require_parent_consent_for_tournament_fee BOOLEAN NOT NULL DEFAULT FALSE,
-			updated_by INTEGER REFERENCES users(user_id) ON DELETE SET NULL,
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`).Error
-	_ = db.Exec(`INSERT INTO soa_settings (setting_id) VALUES (1) ON CONFLICT (setting_id) DO NOTHING`).Error
-
 	stats := inspectDBStorage(db)
 	log.Printf("[DB] Connected: %q | Storage: %s | Tables: %d", name, stats.Storage, stats.TableCount)
 	return db, nil
