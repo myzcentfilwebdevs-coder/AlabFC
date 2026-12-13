@@ -21,7 +21,7 @@ func SetupRoutes(app *fiber.App) {
 	app.Get("/", healthHandler)
 	app.Get("/health", healthHandler)
 
-	api := app.Group("/api")
+	api := app.Group("/api", handlers.SheetsRealtimeSyncMiddleware())
 	api.Get("/health", healthHandler)
 
 	api.Get("/references", handlers.GetReferences)
@@ -119,4 +119,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/tournaments/:id/notify", middleware.RequireAuth(), middleware.RequireModule(4), handlers.NotifyTournamentParents)
 	api.Get("/tournaments/:id/roster", handlers.GetTournamentRoster)
 	api.Post("/tournaments/:id/roster", middleware.RequireAuth(), middleware.RequireModule(7), handlers.AddTournamentRoster)
+
+	api.Get("/sheets/status", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), handlers.GetSheetsSyncStatus)
+	api.Post("/sheets/sync", middleware.RequireAuth(), middleware.RequireRoles(models.RefRoleAdmin), handlers.SyncAllToGoogleSheets)
 }

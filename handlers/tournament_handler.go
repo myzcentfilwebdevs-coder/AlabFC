@@ -790,6 +790,7 @@ func HandleEmailRosterConsent(c *fiber.Ctx) error {
 		roster.Remarks = "Declined via email"
 	}
 	db.Save(&roster)
+	ScheduleSheetsSync(SheetTabTournaments, SheetTabTournamentRoster)
 
 	playerName := fmt.Sprintf("Player #%d", roster.PlayerID)
 	if roster.Player != nil {
@@ -1306,6 +1307,7 @@ func UpdateParentConsent(c *fiber.Ctx) error {
 		roster.Remarks = strings.TrimSpace(req.Remarks)
 	}
 	db.Save(&roster)
+	ScheduleSheetsSync(SheetTabTournaments, SheetTabTournamentRoster)
 
 	return c.JSON(fiber.Map{
 		"message": "Parent consent updated",
