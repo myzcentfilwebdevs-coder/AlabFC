@@ -13,6 +13,7 @@ type Player struct {
 	PositionID    *int      `gorm:"column:position_id" json:"position_id"`
 	JerseyNumber  *int      `gorm:"column:jersey_number" json:"jersey_number"`
 	IsScholar     bool      `gorm:"column:is_scholar;default:false" json:"is_scholar"`
+	IsGuest       bool      `gorm:"column:is_guest;default:false" json:"is_guest"`
 	TrainingFeeID *int      `gorm:"column:training_fee_id" json:"training_fee_id"`
 	AvatarURL     string    `gorm:"column:avatar_url" json:"avatar_url"`
 	StatusID      int       `gorm:"column:status_id" json:"status_id"`

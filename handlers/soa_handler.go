@@ -64,6 +64,9 @@ func playerOmitMissingColumns() []string {
 	if !dbHasColumn("players", "training_fee_id") {
 		omit = append(omit, "training_fee_id")
 	}
+	if !dbHasColumn("players", "is_guest") {
+		omit = append(omit, "is_guest")
+	}
 	return omit
 }
 
@@ -447,11 +450,13 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 	playerName := ""
 	ageCategory := ""
 	isScholar := false
+	isGuest := false
 	var jersey *int
 	if soa.Player != nil {
 		playerName = strings.TrimSpace(soa.Player.FirstName + " " + soa.Player.LastName)
 		jersey = soa.Player.JerseyNumber
 		isScholar = soa.Player.IsScholar
+		isGuest = soa.Player.IsGuest && !soa.Player.IsScholar
 		if soa.Player.AgeCategoryID != nil {
 			ageCategory = refMap[*soa.Player.AgeCategoryID]
 		}
@@ -459,6 +464,8 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 	playerType := "Regular"
 	if isScholar {
 		playerType = "Full Scholar"
+	} else if isGuest {
+		playerType = "Guest"
 	}
 
 	parentName := ""
@@ -540,6 +547,7 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 		"player_user_id":        soa.PlayerID,
 		"player_name":           playerName,
 		"is_scholar":            isScholar,
+		"is_guest":              isGuest,
 		"player_type":           playerType,
 		"jersey_number":         jersey,
 		"age_category":          ageCategory,

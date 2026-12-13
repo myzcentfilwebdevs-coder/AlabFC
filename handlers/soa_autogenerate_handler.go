@@ -25,6 +25,8 @@ type autoSOAPlayerPreview struct {
 	AgeCategory         string  `json:"age_category"`
 	JerseyNumber        *int    `json:"jersey_number"`
 	IsScholar           bool    `json:"is_scholar"`
+	IsGuest             bool    `json:"is_guest"`
+	PlayerType          string  `json:"player_type"`
 	ParentUserID        *int    `json:"parent_user_id"`
 	ParentName          string  `json:"parent_name"`
 	ParentEmail         string  `json:"parent_email"`
@@ -227,16 +229,19 @@ func computeAutoSOAForPlayer(
 
 	// Per-session computation: attended_sessions * rate
 	var psFee *models.SOAFee
+	isExplicitPSFee := false
 	if overrideFeeID != nil && *overrideFeeID > 0 {
 		if f, ok := feeMap[*overrideFeeID]; ok && normalizeFeeBillingType(f.BillingType, f.Sessions) == "per_session" {
 			copyF := f
 			psFee = &copyF
+			isExplicitPSFee = true
 		}
 	}
 	if psFee == nil && p.TrainingFeeID != nil && *p.TrainingFeeID > 0 {
 		if f, ok := feeMap[*p.TrainingFeeID]; ok && f.IsActive && normalizeFeeBillingType(f.BillingType, f.Sessions) == "per_session" {
 			copyF := f
 			psFee = &copyF
+			isExplicitPSFee = true
 		}
 	}
 	if psFee == nil && defaultPerSessionFee != nil {
@@ -250,7 +255,7 @@ func computeAutoSOAForPlayer(
 		fid := psFee.FeeID
 		psID = &fid
 		psName = psFee.Name
-		if psRate <= 0 {
+		if isExplicitPSFee || psRate <= 0 {
 			psRate = psFee.Fee
 		}
 	}
@@ -353,10 +358,11 @@ func PreviewAutoGenerateSOA(c *fiber.Ctx) error {
 	parentMap := loadPrimaryParentsByPlayer()
 	refMap := getRefMap()
 
-	rows := make([]autoSOAPlayerPreview, 0, len(players))
+		rows := make([]autoSOAPlayerPreview, 0, len(players))
 	readyCount := 0
 	alreadyBilledCount := 0
 	scholarCount := 0
+	guestCount := 0
 	bundleCount := 0
 	perSessionCount := 0
 	totalEstimated := 0.0
@@ -396,12 +402,23 @@ func PreviewAutoGenerateSOA(c *fiber.Ctx) error {
 			parentEmail = pr.Email
 		}
 
+		isGuest := p.IsGuest && !p.IsScholar
+		playerType := "Regular"
+		if p.IsScholar {
+			playerType = "Full Scholar"
+		} else if isGuest {
+			playerType = "Guest"
+			guestCount++
+		}
+
 		rows = append(rows, autoSOAPlayerPreview{
 			PlayerID:            p.PlayerID,
 			PlayerName:          strings.TrimSpace(p.FirstName + " " + p.LastName),
 			AgeCategory:         ageCat,
 			JerseyNumber:        p.JerseyNumber,
 			IsScholar:           p.IsScholar,
+			IsGuest:             isGuest,
+			PlayerType:          playerType,
 			ParentUserID:        parentUID,
 			ParentName:          parentName,
 			ParentEmail:         parentEmail,
@@ -446,6 +463,7 @@ func PreviewAutoGenerateSOA(c *fiber.Ctx) error {
 			"ready_count":            readyCount,
 			"already_billed_count":   alreadyBilledCount,
 			"scholar_count":          scholarCount,
+			"guest_count":            guestCount,
 			"bundle_count":           bundleCount,
 			"per_session_count":      perSessionCount,
 			"total_estimated_amount": math.Round(totalEstimated*100) / 100,
@@ -573,10 +591,13 @@ func AutoGenerateSOAs(c *fiber.Ctx) error {
 
 		if hasOv && ov.SavePlanToPlayer && hasTrainingFeeCol && !p.IsScholar {
 			var newPlanID *int
-			if mode == "bundle" && feeID != nil && *feeID > 0 {
+			if (mode == "bundle" || mode == "per_session") && ov.FeeID != nil && *ov.FeeID > 0 {
+				v := *ov.FeeID
+				newPlanID = &v
+			} else if mode == "bundle" && feeID != nil && *feeID > 0 {
 				v := *feeID
 				newPlanID = &v
-			} else if mode == "per_session" {
+			} else {
 				newPlanID = nil
 			}
 			db.Model(&models.Player{}).Where("player_id = ?", p.PlayerID).Update("training_fee_id", newPlanID)

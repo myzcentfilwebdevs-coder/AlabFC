@@ -124,9 +124,12 @@ func formatPlayerWithFees(p models.Player, refMap map[int]string, feeMap map[int
 		}
 	}
 
+	isGuest := p.IsGuest && !p.IsScholar
 	playerType := "Regular"
 	if p.IsScholar {
 		playerType = "Full Scholar"
+	} else if isGuest {
+		playerType = "Guest"
 	}
 
 	trainingFeeName := ""
@@ -134,6 +137,9 @@ func formatPlayerWithFees(p models.Player, refMap map[int]string, feeMap map[int
 	var trainingFeeAmount float64
 	var trainingFeeSessions *int
 	billingPlanLabel := "Per Session"
+	if isGuest {
+		billingPlanLabel = "Guest (Per Session)"
+	}
 	if p.IsScholar {
 		trainingFeeType = "scholar"
 		billingPlanLabel = "Full Scholar (Waived)"
@@ -175,6 +181,7 @@ func formatPlayerWithFees(p models.Player, refMap map[int]string, feeMap map[int
 		"position":              posName,
 		"jersey_number":         p.JerseyNumber,
 		"is_scholar":            p.IsScholar,
+		"is_guest":              isGuest,
 		"player_type":           playerType,
 		"training_fee_id":       p.TrainingFeeID,
 		"training_fee_name":     trainingFeeName,
@@ -198,6 +205,7 @@ func formatPlayerWithFees(p models.Player, refMap map[int]string, feeMap map[int
 			"position_id":     p.PositionID,
 			"jersey_number":   p.JerseyNumber,
 			"is_scholar":      p.IsScholar,
+			"is_guest":        isGuest,
 			"training_fee_id": p.TrainingFeeID,
 			"player_type":     playerType,
 			"avatar_url":      p.AvatarURL,
@@ -400,6 +408,32 @@ func GetPlayers(c *fiber.Ctx) error {
 		}
 	}
 
+	hasGuestCol := dbHasColumn("players", "is_guest")
+	if guestParam := strings.TrimSpace(c.Query("is_guest")); guestParam != "" && hasGuestCol {
+		if strings.EqualFold(guestParam, "true") || guestParam == "1" {
+			query = query.Where("is_guest = ? AND is_scholar = ?", true, false)
+		} else if strings.EqualFold(guestParam, "false") || guestParam == "0" {
+			query = query.Where("is_guest = ?", false)
+		}
+	}
+
+	if pt := strings.ToLower(strings.TrimSpace(c.Query("player_type"))); pt != "" {
+		switch pt {
+		case "scholar", "full scholar", "full_scholar":
+			query = query.Where("is_scholar = ?", true)
+		case "guest":
+			if hasGuestCol {
+				query = query.Where("is_guest = ? AND is_scholar = ?", true, false)
+			}
+		case "regular":
+			if hasGuestCol {
+				query = query.Where("is_scholar = ? AND is_guest = ?", false, false)
+			} else {
+				query = query.Where("is_scholar = ?", false)
+			}
+		}
+	}
+
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
 		like := "%" + search + "%"
 		query = query.Where(
@@ -435,6 +469,8 @@ func CreatePlayer(c *fiber.Ctx) error {
 		PositionID    *int    `json:"position_id"`
 		JerseyNumber  *int    `json:"jersey_number"`
 		IsScholar     bool    `json:"is_scholar"`
+		IsGuest       bool    `json:"is_guest"`
+		PlayerType    string  `json:"player_type"`
 		TrainingFeeID *int    `json:"training_fee_id"`
 		AvatarURL     string  `json:"avatar_url"`
 		ParentUserID  *int    `json:"parent_user_id"`
@@ -475,8 +511,25 @@ func CreatePlayer(c *fiber.Ctx) error {
 		createdBy = &uID
 	}
 
+	isScholar := req.IsScholar
+	isGuest := req.IsGuest
+	switch strings.ToLower(strings.TrimSpace(req.PlayerType)) {
+	case "scholar", "full scholar", "full_scholar":
+		isScholar = true
+		isGuest = false
+	case "guest":
+		isGuest = true
+		isScholar = false
+	case "regular":
+		isScholar = false
+		isGuest = false
+	}
+	if isScholar {
+		isGuest = false
+	}
+
 	var trainingFeeID *int
-	if req.TrainingFeeID != nil && *req.TrainingFeeID > 0 {
+	if !isScholar && req.TrainingFeeID != nil && *req.TrainingFeeID > 0 {
 		v := *req.TrainingFeeID
 		trainingFeeID = &v
 	}
@@ -490,7 +543,8 @@ func CreatePlayer(c *fiber.Ctx) error {
 		AgeCategoryID: ageCatID,
 		PositionID:    posID,
 		JerseyNumber:  req.JerseyNumber,
-		IsScholar:     req.IsScholar,
+		IsScholar:     isScholar,
+		IsGuest:       isGuest,
 		TrainingFeeID: trainingFeeID,
 		AvatarURL:     strings.TrimSpace(req.AvatarURL),
 		StatusID:      statusID,
@@ -549,6 +603,8 @@ func UpdatePlayer(c *fiber.Ctx) error {
 		PositionID    *int    `json:"position_id"`
 		JerseyNumber  *int    `json:"jersey_number"`
 		IsScholar     *bool   `json:"is_scholar"`
+		IsGuest       *bool   `json:"is_guest"`
+		PlayerType    string  `json:"player_type"`
 		TrainingFeeID *int    `json:"training_fee_id"`
 		AvatarURL     string  `json:"avatar_url"`
 		Status        string  `json:"status"`
@@ -591,6 +647,28 @@ func UpdatePlayer(c *fiber.Ctx) error {
 	}
 	if req.IsScholar != nil {
 		player.IsScholar = *req.IsScholar
+		if player.IsScholar {
+			player.IsGuest = false
+		}
+	}
+	if req.IsGuest != nil {
+		player.IsGuest = *req.IsGuest
+		if player.IsGuest {
+			player.IsScholar = false
+		}
+	}
+	if pt := strings.ToLower(strings.TrimSpace(req.PlayerType)); pt != "" {
+		switch pt {
+		case "scholar", "full scholar", "full_scholar":
+			player.IsScholar = true
+			player.IsGuest = false
+		case "guest":
+			player.IsGuest = true
+			player.IsScholar = false
+		case "regular":
+			player.IsScholar = false
+			player.IsGuest = false
+		}
 	}
 	var rawMap map[string]interface{}
 	if err := json.Unmarshal(c.Body(), &rawMap); err == nil {
@@ -827,11 +905,13 @@ func GetMyPlayers(c *fiber.Ctx) error {
 		firstName, lastName := "", ""
 		var jersey *int
 		isScholar := false
+		isGuest := false
 		if l.Player != nil {
 			firstName = l.Player.FirstName
 			lastName = l.Player.LastName
 			jersey = l.Player.JerseyNumber
 			isScholar = l.Player.IsScholar
+			isGuest = l.Player.IsGuest && !l.Player.IsScholar
 			if l.Player.AgeCategoryID != nil {
 				ageCat = refMap[*l.Player.AgeCategoryID]
 			}
@@ -845,6 +925,8 @@ func GetMyPlayers(c *fiber.Ctx) error {
 		playerType := "Regular"
 		if isScholar {
 			playerType = "Full Scholar"
+		} else if isGuest {
+			playerType = "Guest"
 		}
 		result = append(result, fiber.Map{
 			"link_id":        l.ID,
@@ -855,6 +937,7 @@ func GetMyPlayers(c *fiber.Ctx) error {
 			"full_name":      strings.TrimSpace(firstName + " " + lastName),
 			"jersey_number":  jersey,
 			"is_scholar":     isScholar,
+			"is_guest":       isGuest,
 			"player_type":    playerType,
 			"relationship":   relName,
 			"player":         l.Player,

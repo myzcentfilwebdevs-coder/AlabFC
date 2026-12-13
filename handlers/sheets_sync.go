@@ -195,12 +195,18 @@ func buildPlayersSheet() sheetTabPayload {
 		if p.IsScholar {
 			scholarText = "Full Scholar"
 			planText = "Full Scholar (Waived)"
-		} else if p.TrainingFeeID != nil && *p.TrainingFeeID > 0 {
-			if f, ok := feeMap[*p.TrainingFeeID]; ok {
-				if f.Sessions != nil && *f.Sessions > 0 {
-					planText = fmt.Sprintf("%s (%d sessions - PHP %.0f)", f.Name, *f.Sessions, f.Fee)
-				} else {
-					planText = fmt.Sprintf("%s (PHP %.0f)", f.Name, f.Fee)
+		} else {
+			if p.IsGuest {
+				scholarText = "Guest"
+				planText = "Guest (Per Session)"
+			}
+			if p.TrainingFeeID != nil && *p.TrainingFeeID > 0 {
+				if f, ok := feeMap[*p.TrainingFeeID]; ok {
+					if f.Sessions != nil && *f.Sessions > 0 {
+						planText = fmt.Sprintf("%s (%d sessions - PHP %.0f)", f.Name, *f.Sessions, f.Fee)
+					} else {
+						planText = fmt.Sprintf("%s (PHP %.0f)", f.Name, f.Fee)
+					}
 				}
 			}
 		}
@@ -415,6 +421,8 @@ func buildSOASheet() sheetTabPayload {
 			}
 			if s.Player.IsScholar {
 				playerType = "Full Scholar"
+			} else if s.Player.IsGuest {
+				playerType = "Guest"
 			}
 		}
 		parentName := ""
