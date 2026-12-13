@@ -137,6 +137,64 @@ func collectSOARecipientParents(soa models.StatementOfAccount) []struct {
 	return out
 }
 
+func DispatchNewSOAEmail(soa models.StatementOfAccount) int {
+	recipients := collectSOARecipientParents(soa)
+	if len(recipients) == 0 {
+		return 0
+	}
+
+	playerName := fmt.Sprintf("Player #%d", soa.PlayerID)
+	if soa.Player != nil {
+		if n := strings.TrimSpace(soa.Player.FirstName + " " + soa.Player.LastName); n != "" {
+			playerName = n
+		}
+	}
+
+	dueDate := soa.DueDate
+	if len(dueDate) >= 10 {
+		dueDate = dueDate[:10]
+	}
+
+	emailItems := make([]utils.SOAEmailLineItem, 0, len(soa.Items))
+	for _, it := range soa.Items {
+		emailItems = append(emailItems, utils.SOAEmailLineItem{
+			Description: it.Description,
+			Amount:      it.Amount,
+		})
+	}
+
+	soaNum := soa.SOANumber
+	period := soa.BillingPeriod
+	totalAmt := soa.TotalAmount
+	notes := soa.Notes
+
+	go func() {
+		sent, failed := 0, 0
+		for _, rec := range recipients {
+			if err := utils.SendNewSOACreatedEmail(
+				rec.Email,
+				rec.Name,
+				playerName,
+				soaNum,
+				period,
+				dueDate,
+				emailItems,
+				totalAmt,
+				notes,
+			); err != nil {
+				failed++
+				log.Printf("[EMAIL] New SOA %s email failed for %s: %v", soaNum, rec.Email, err)
+			} else {
+				sent++
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		log.Printf("[EMAIL] New SOA %s notifications finished: sent=%d failed=%d", soaNum, sent, failed)
+	}()
+
+	return len(recipients)
+}
+
 func ProcessOverdueSOAReminders(force bool, specificSOAID int, cooldownDays int) OverdueReminderResult {
 	if cooldownDays <= 0 {
 		cooldownDays = defaultOverdueReminderCooldownDays

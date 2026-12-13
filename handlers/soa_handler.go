@@ -602,6 +602,7 @@ func CreateSOA(c *fiber.Ctx) error {
 		BillingPeriod string         `json:"billing_period"`
 		DueDate       string         `json:"due_date"`
 		Notes         string         `json:"notes"`
+		SendEmail     *bool          `json:"send_email"`
 		Items         []soaItemInput `json:"items"`
 	}
 
@@ -687,9 +688,26 @@ func CreateSOA(c *fiber.Ctx) error {
 		Preload("Payments.PaymentMethod").
 		First(&soa, soa.SOAID)
 
+	shouldEmail := true
+	if req.SendEmail != nil {
+		shouldEmail = *req.SendEmail
+	}
+	emailsQueued := 0
+	if shouldEmail {
+		emailsQueued = DispatchNewSOAEmail(soa)
+	}
+
+	msg := "SOA created"
+	if emailsQueued > 0 {
+		msg = fmt.Sprintf("SOA created and email sent to %d parent(s).", emailsQueued)
+	} else if shouldEmail {
+		msg = "SOA created (no linked parent email found)."
+	}
+
 	return c.Status(201).JSON(fiber.Map{
-		"message": "SOA created",
-		"data":    formatSOAResponse(soa, getRefMap()),
+		"message":               msg,
+		"email_recipients_sent": emailsQueued,
+		"data":                  formatSOAResponse(soa, getRefMap()),
 	})
 }
 
