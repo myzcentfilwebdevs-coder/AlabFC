@@ -9,6 +9,7 @@ import (
 
 	"alabapi/database"
 	"alabapi/models"
+	"alabapi/utils"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -320,13 +321,29 @@ func UpdateUserRole(c *fiber.Ctx) error {
 		newStatusID = *seq
 	}
 
+	oldRoleID := user.RoleID
+	oldStatusID := user.StatusID
+
 	db.Model(&user).Updates(map[string]interface{}{
 		"role_id":    newRoleID,
 		"status_id":  newStatusID,
 		"updated_at": time.Now(),
 	})
 
+	if newStatusID != models.RefAccountActive {
+		utils.RevokeUserTokensBefore(user.UserID)
+	}
+
+	targetUID := user.UserID
 	refMap := getRefMap()
+	RecordAuditLog(c, "update_user_role_status", "user", &targetUID, fiber.Map{
+		"username":   user.Username,
+		"old_role":   refMap[oldRoleID],
+		"new_role":   refMap[newRoleID],
+		"old_status": refMap[oldStatusID],
+		"new_status": refMap[newStatusID],
+	})
+
 	return c.JSON(fiber.Map{
 		"message":     "User role updated",
 		"user_id":     user.UserID,
@@ -391,6 +408,16 @@ func GetParents(c *fiber.Ctx) error {
 func GetPlayers(c *fiber.Ctx) error {
 	db := database.Get()
 	query := db.Model(&models.Player{}).Preload("CreatedByUser.Profile")
+
+	roleID, _ := c.Locals("role_id").(int)
+	userID, _ := c.Locals("user_id").(int)
+	if roleID != models.RefRoleAdmin && roleID != models.RefRoleCoach {
+		childIDs := getParentChildIDs(userID)
+		if len(childIDs) == 0 {
+			return c.JSON([]fiber.Map{})
+		}
+		query = query.Where("player_id IN ?", childIDs)
+	}
 
 	if ageCat := strings.TrimSpace(c.Query("age_category")); ageCat != "" {
 		if seq := getRefSeqnumByName(ageCat); seq != nil {
@@ -713,6 +740,9 @@ func DeletePlayer(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid player_id"})
 	}
 
+	var player models.Player
+	_ = database.Get().First(&player, playerID).Error
+
 	res := database.Get().Where("player_id = ?", playerID).Delete(&models.Player{})
 	if res.Error != nil {
 		return c.Status(500).JSON(fiber.Map{"error": res.Error.Error()})
@@ -721,6 +751,11 @@ func DeletePlayer(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "Player not found"})
 	}
 
+	pid := playerID
+	RecordAuditLog(c, "delete_player", "player", &pid, fiber.Map{
+		"player_name": strings.TrimSpace(player.FirstName + " " + player.LastName),
+	})
+
 	return c.JSON(fiber.Map{
 		"message":   "Player deleted",
 		"player_id": playerID,
@@ -728,31 +763,124 @@ func DeletePlayer(c *fiber.Ctx) error {
 }
 
 func GetUserByID(c *fiber.Ctx) error {
+	targetID, err := strconv.Atoi(c.Params("id"))
+	if err != nil || targetID <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid user_id"})
+	}
+
+	loggedInID, _ := c.Locals("user_id").(int)
+	roleID, _ := c.Locals("role_id").(int)
+	if loggedInID != targetID && roleID != models.RefRoleAdmin && roleID != models.RefRoleCoach {
+		return c.Status(403).JSON(fiber.Map{"error": "Forbidden: you can only view your own account"})
+	}
+
 	var user models.User
-	if err := database.Get().Preload("Profile").First(&user, c.Params("id")).Error; err != nil {
+	if err := database.Get().Preload("Profile").First(&user, targetID).Error; err != nil {
 		return c.Status(404).JSON(fiber.Map{"error": "User not found"})
 	}
 
 	return c.JSON(user)
 }
 
-func UpdateUserProfile(c *fiber.Ctx) error {
+func updateProfileByUserID(c *fiber.Ctx, targetID int) error {
 	db := database.Get()
 	var profile models.UserProfile
 
-	if err := db.Where("user_id = ?", c.Params("id")).First(&profile).Error; err != nil {
+	if err := db.Where("user_id = ?", targetID).First(&profile).Error; err != nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Profile not found"})
 	}
 
-	if err := c.BodyParser(&profile); err != nil {
+	var req struct {
+		FirstName   *string `json:"first_name"`
+		MiddleName  *string `json:"middle_name"`
+		LastName    *string `json:"last_name"`
+		Birthdate   *string `json:"birthdate"`
+		Gender      *string `json:"gender"`
+		GenderID    *int    `json:"gender_id"`
+		PhoneNumber *string `json:"phone_number"`
+		Address     *string `json:"address"`
+		AvatarURL   *string `json:"avatar_url"`
+	}
+
+	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
 
-	db.Save(&profile)
+	updates := map[string]interface{}{
+		"updated_at": time.Now(),
+	}
+	if req.FirstName != nil {
+		fn := strings.TrimSpace(*req.FirstName)
+		if fn != "" {
+			updates["first_name"] = fn
+		}
+	}
+	if req.MiddleName != nil {
+		updates["middle_name"] = strings.TrimSpace(*req.MiddleName)
+	}
+	if req.LastName != nil {
+		ln := strings.TrimSpace(*req.LastName)
+		if ln != "" {
+			updates["last_name"] = ln
+		}
+	}
+	if req.Birthdate != nil {
+		bd := strings.TrimSpace(*req.Birthdate)
+		if bd == "" {
+			updates["birthdate"] = nil
+		} else {
+			updates["birthdate"] = bd
+		}
+	}
+	if req.GenderID != nil && *req.GenderID > 0 {
+		updates["gender_id"] = *req.GenderID
+	} else if req.Gender != nil && strings.TrimSpace(*req.Gender) != "" {
+		if seq := getRefSeqnumByName(*req.Gender); seq != nil {
+			updates["gender_id"] = *seq
+		}
+	}
+	if req.PhoneNumber != nil {
+		updates["phone_number"] = strings.TrimSpace(*req.PhoneNumber)
+	}
+	if req.Address != nil {
+		updates["address"] = strings.TrimSpace(*req.Address)
+	}
+	if req.AvatarURL != nil {
+		updates["avatar_url"] = strings.TrimSpace(*req.AvatarURL)
+	}
+
+	if err := db.Model(&profile).Updates(updates).Error; err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "Failed to update profile"})
+	}
+	db.Where("user_id = ?", targetID).First(&profile)
+
 	return c.JSON(fiber.Map{
 		"message": "Profile updated",
 		"profile": profile,
 	})
+}
+
+func UpdateOwnProfile(c *fiber.Ctx) error {
+	loggedInID, _ := c.Locals("user_id").(int)
+	if loggedInID <= 0 {
+		return c.Status(401).JSON(fiber.Map{"error": "Unauthorized"})
+	}
+	return updateProfileByUserID(c, loggedInID)
+}
+
+func UpdateUserProfile(c *fiber.Ctx) error {
+	targetID, err := strconv.Atoi(c.Params("id"))
+	if err != nil || targetID <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid user_id"})
+	}
+
+	loggedInID, _ := c.Locals("user_id").(int)
+	roleID, _ := c.Locals("role_id").(int)
+	if loggedInID != targetID && roleID != models.RefRoleAdmin {
+		return c.Status(403).JSON(fiber.Map{"error": "Forbidden: you can only update your own profile"})
+	}
+
+	return updateProfileByUserID(c, targetID)
 }
 
 func LinkParentPlayer(c *fiber.Ctx) error {
@@ -872,7 +1000,7 @@ func GetParentPlayers(c *fiber.Ctx) error {
 	roleID, _ := c.Locals("role_id").(int)
 	parentID := c.Params("parent_id")
 
-	if roleID == models.RefRoleParent && fmt.Sprintf("%d", userID) != parentID {
+	if roleID != models.RefRoleAdmin && roleID != models.RefRoleCoach && fmt.Sprintf("%d", userID) != parentID {
 		return c.Status(403).JSON(fiber.Map{"error": "Forbidden: you can only view your own children"})
 	}
 

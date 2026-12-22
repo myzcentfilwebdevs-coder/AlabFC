@@ -76,6 +76,11 @@ func GetRoleAccessByRole(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid role_id"})
 	}
 
+	myRoleID, _ := c.Locals("role_id").(int)
+	if myRoleID != models.RefRoleAdmin && myRoleID != roleID {
+		return c.Status(403).JSON(fiber.Map{"error": "Forbidden: you can only view your own role access"})
+	}
+
 	ids, modules := getRoleModules(roleID)
 	return c.JSON(fiber.Map{
 		"role_id":    roleID,
@@ -122,6 +127,11 @@ func UpdateRoleAccess(c *fiber.Ctx) error {
 	}
 
 	ids, modules := getRoleModules(roleID)
+	rid := roleID
+	RecordAuditLog(c, "update_role_access", "role_access", &rid, fiber.Map{
+		"role_name":  getRoleName(roleID),
+		"module_ids": ids,
+	})
 	return c.JSON(fiber.Map{
 		"message":    "Role access updated",
 		"role_id":    roleID,
@@ -171,6 +181,12 @@ func RemoveRoleModule(c *fiber.Ctx) error {
 	db.Save(&access)
 
 	ids, modules := getRoleModules(roleID)
+	rid := roleID
+	RecordAuditLog(c, "remove_role_module", "role_access", &rid, fiber.Map{
+		"role_name":  getRoleName(roleID),
+		"module_id":  moduleID,
+		"module_ids": ids,
+	})
 	return c.JSON(fiber.Map{
 		"message":    "Module removed from role",
 		"role_id":    roleID,
@@ -219,6 +235,12 @@ func ToggleRoleModule(c *fiber.Ctx) error {
 	}
 
 	ids, modules := getRoleModules(roleID)
+	rid := roleID
+	RecordAuditLog(c, "toggle_role_module", "role_access", &rid, fiber.Map{
+		"role_name":  getRoleName(roleID),
+		"module_id":  req.ModuleID,
+		"module_ids": ids,
+	})
 	return c.JSON(fiber.Map{
 		"message":    "Role module updated",
 		"role_id":    roleID,

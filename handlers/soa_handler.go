@@ -418,7 +418,10 @@ func recalculateSOA(soaID int) {
 	db.Model(&models.SOAItem{}).Where("soa_id = ?", soaID).Select("COALESCE(SUM(amount), 0)").Scan(&totalItems)
 
 	var totalPaid float64
-	db.Model(&models.SOAPayment{}).Where("soa_id = ?", soaID).Select("COALESCE(SUM(amount_paid), 0)").Scan(&totalPaid)
+	db.Model(&models.SOAPayment{}).
+		Where("soa_id = ? AND verified_by IS NOT NULL", soaID).
+		Select("COALESCE(SUM(amount_paid), 0)").
+		Scan(&totalPaid)
 
 	balance := math.Max(0, math.Round((totalItems-totalPaid)*100)/100)
 
@@ -517,12 +520,17 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 	}
 
 	formattedPayments := make([]fiber.Map, 0, len(soa.Payments))
+	pendingPaymentAmount := 0.0
 	for _, pay := range soa.Payments {
 		methodName := ""
 		if pay.PaymentMethod != nil {
 			methodName = pay.PaymentMethod.Details
 		} else if pay.PaymentMethodID != nil {
 			methodName = refMap[*pay.PaymentMethodID]
+		}
+		isVerified := pay.VerifiedBy != nil && *pay.VerifiedBy > 0
+		if !isVerified {
+			pendingPaymentAmount += pay.AmountPaid
 		}
 		formattedPayments = append(formattedPayments, fiber.Map{
 			"payment_id":        pay.PaymentID,
@@ -533,7 +541,7 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 			"reference_number":  pay.ReferenceNumber,
 			"receipt_url":       pay.ReceiptURL,
 			"verified_by":       pay.VerifiedBy,
-			"is_verified":       pay.VerifiedBy != nil && *pay.VerifiedBy > 0,
+			"is_verified":       isVerified,
 			"paid_at":           pay.PaidAt,
 		})
 	}
@@ -541,32 +549,33 @@ func formatSOAResponse(soa models.StatementOfAccount, refMap map[int]string) fib
 	emailSentAt := resolveSOAEffectiveEmailSentAt(soa)
 
 	return fiber.Map{
-		"soa_id":                soa.SOAID,
-		"soa_number":            soa.SOANumber,
-		"player_id":             soa.PlayerID,
-		"player_user_id":        soa.PlayerID,
-		"player_name":           playerName,
-		"is_scholar":            isScholar,
-		"is_guest":              isGuest,
-		"player_type":           playerType,
-		"jersey_number":         jersey,
-		"age_category":          ageCategory,
-		"parent_user_id":        soa.ParentUserID,
-		"parent_name":           parentName,
-		"billing_period":        soa.BillingPeriod,
-		"due_date":              dueDate,
-		"total_amount":          soa.TotalAmount,
-		"amount_paid":           soa.AmountPaid,
-		"balance":               soa.Balance,
-		"status_id":             soa.StatusID,
-		"status":                statusName,
-		"notes":                 soa.Notes,
-		"last_overdue_email_at": soa.LastOverdueEmailAt,
-		"email_sent_at":         emailSentAt,
-		"is_emailed":            emailSentAt != nil,
-		"items":                 formattedItems,
-		"payments":              formattedPayments,
-		"created_at":            soa.CreatedAt,
+		"soa_id":                 soa.SOAID,
+		"soa_number":             soa.SOANumber,
+		"player_id":              soa.PlayerID,
+		"player_user_id":         soa.PlayerID,
+		"player_name":            playerName,
+		"is_scholar":             isScholar,
+		"is_guest":               isGuest,
+		"player_type":            playerType,
+		"jersey_number":          jersey,
+		"age_category":           ageCategory,
+		"parent_user_id":         soa.ParentUserID,
+		"parent_name":            parentName,
+		"billing_period":         soa.BillingPeriod,
+		"due_date":               dueDate,
+		"total_amount":           soa.TotalAmount,
+		"amount_paid":            soa.AmountPaid,
+		"pending_payment_amount": math.Round(pendingPaymentAmount*100) / 100,
+		"balance":                soa.Balance,
+		"status_id":              soa.StatusID,
+		"status":                 statusName,
+		"notes":                  soa.Notes,
+		"last_overdue_email_at":  soa.LastOverdueEmailAt,
+		"email_sent_at":          emailSentAt,
+		"is_emailed":             emailSentAt != nil,
+		"items":                  formattedItems,
+		"payments":               formattedPayments,
+		"created_at":             soa.CreatedAt,
 	}
 }
 
@@ -1093,6 +1102,14 @@ func DeleteSOA(c *fiber.Ctx) error {
 		emailsQueued = DispatchCancelledSOAEmail(soa)
 	}
 
+	sid := soaID
+	RecordAuditLog(c, "delete_soa", "soa", &sid, fiber.Map{
+		"soa_number":     soa.SOANumber,
+		"player_id":      soa.PlayerID,
+		"billing_period": soa.BillingPeriod,
+		"total_amount":   soa.TotalAmount,
+	})
+
 	msg := "SOA deleted"
 	if emailsQueued > 0 {
 		msg = fmt.Sprintf("SOA deleted and cancellation notice emailed to %d parent(s).", emailsQueued)
@@ -1127,8 +1144,8 @@ func SubmitSOAPayment(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
 
-	if req.AmountPaid <= 0 {
-		return c.Status(400).JSON(fiber.Map{"error": "amount_paid must be greater than 0"})
+	if math.IsNaN(req.AmountPaid) || math.IsInf(req.AmountPaid, 0) || req.AmountPaid <= 0 || req.AmountPaid > 1000000 {
+		return c.Status(400).JSON(fiber.Map{"error": "amount_paid must be greater than 0 and within valid bounds"})
 	}
 
 	methodID := req.PaymentMethodID
@@ -1137,7 +1154,9 @@ func SubmitSOAPayment(c *fiber.Ctx) error {
 	}
 
 	var verifiedBy *int
+	isAdmin := false
 	if rID, ok := c.Locals("role_id").(int); ok && rID == models.RefRoleAdmin {
+		isAdmin = true
 		if uID, ok := c.Locals("user_id").(int); ok {
 			verifiedBy = &uID
 		}
@@ -1145,7 +1164,7 @@ func SubmitSOAPayment(c *fiber.Ctx) error {
 
 	payment := models.SOAPayment{
 		SOAID:           soa.SOAID,
-		AmountPaid:      req.AmountPaid,
+		AmountPaid:      math.Round(req.AmountPaid*100) / 100,
 		PaymentMethodID: methodID,
 		ReferenceNumber: strings.TrimSpace(req.ReferenceNumber),
 		ReceiptURL:      strings.TrimSpace(req.ReceiptURL),
@@ -1166,8 +1185,22 @@ func SubmitSOAPayment(c *fiber.Ctx) error {
 		Preload("Payments.PaymentMethod").
 		First(&soa, soa.SOAID)
 
+	pid := payment.PaymentID
+	RecordAuditLog(c, "submit_soa_payment", "soa_payment", &pid, fiber.Map{
+		"soa_id":        soa.SOAID,
+		"soa_number":    soa.SOANumber,
+		"amount_paid":   payment.AmountPaid,
+		"auto_verified": isAdmin,
+		"reference":     payment.ReferenceNumber,
+	})
+
+	msg := "Payment reference submitted and awaiting Admin verification."
+	if isAdmin {
+		msg = "Payment recorded and verified."
+	}
+
 	return c.Status(201).JSON(fiber.Map{
-		"message": "Payment submitted",
+		"message": msg,
 		"payment": payment,
 		"soa":     formatSOAResponse(soa, getRefMap()),
 	})
@@ -1194,9 +1227,61 @@ func VerifySOAPayment(c *fiber.Ctx) error {
 		Preload("Payments.PaymentMethod").
 		First(&soa, payment.SOAID)
 
+	pid := payment.PaymentID
+	RecordAuditLog(c, "verify_soa_payment", "soa_payment", &pid, fiber.Map{
+		"soa_id":      payment.SOAID,
+		"soa_number":  soa.SOANumber,
+		"amount_paid": payment.AmountPaid,
+		"reference":   payment.ReferenceNumber,
+	})
+
 	return c.JSON(fiber.Map{
 		"message": "Payment verified",
 		"payment": payment,
+		"soa":     formatSOAResponse(soa, getRefMap()),
+	})
+}
+
+func RejectSOAPayment(c *fiber.Ctx) error {
+	paymentID, err := strconv.Atoi(c.Params("payment_id"))
+	if err != nil || paymentID <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid payment_id"})
+	}
+
+	db := database.Get()
+	var payment models.SOAPayment
+	if err := db.First(&payment, paymentID).Error; err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Payment not found"})
+	}
+
+	soaID := payment.SOAID
+	amount := payment.AmountPaid
+	ref := payment.ReferenceNumber
+
+	if err := db.Delete(&payment).Error; err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": "Failed to remove payment"})
+	}
+
+	recalculateSOA(soaID)
+
+	var soa models.StatementOfAccount
+	db.Preload("Player").
+		Preload("Parent.Profile").
+		Preload("Status").
+		Preload("Items.FeeType").
+		Preload("Payments.PaymentMethod").
+		First(&soa, soaID)
+
+	pid := paymentID
+	RecordAuditLog(c, "reject_soa_payment", "soa_payment", &pid, fiber.Map{
+		"soa_id":      soaID,
+		"soa_number":  soa.SOANumber,
+		"amount_paid": amount,
+		"reference":   ref,
+	})
+
+	return c.JSON(fiber.Map{
+		"message": "Payment rejected and removed",
 		"soa":     formatSOAResponse(soa, getRefMap()),
 	})
 }

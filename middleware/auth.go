@@ -37,9 +37,30 @@ func RequireAuth() fiber.Handler {
 
 		roleID := claims.RoleID
 		var liveUser struct {
-			RoleID int `gorm:"column:role_id"`
+			RoleID     int  `gorm:"column:role_id"`
+			StatusID   int  `gorm:"column:status_id"`
+			IsVerified bool `gorm:"column:is_verified"`
 		}
-		if err := database.Get().Table("users").Select("role_id").Where("user_id = ?", claims.UserID).First(&liveUser).Error; err == nil && liveUser.RoleID > 0 {
+		if err := database.Get().
+			Table("users").
+			Select("role_id, status_id, is_verified").
+			Where("user_id = ?", claims.UserID).
+			First(&liveUser).Error; err != nil {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"error": "Unauthorized: account not found",
+			})
+		}
+		if liveUser.StatusID != models.RefAccountActive {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Forbidden: account is inactive or suspended",
+			})
+		}
+		if !liveUser.IsVerified {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Forbidden: account is not verified",
+			})
+		}
+		if liveUser.RoleID > 0 {
 			roleID = liveUser.RoleID
 		}
 		c.Locals("role_id", roleID)

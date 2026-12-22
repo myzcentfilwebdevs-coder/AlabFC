@@ -2,15 +2,20 @@ package utils
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -21,6 +26,67 @@ type JWTClaims struct {
 	Email    string `json:"email"`
 	RoleID   int    `json:"role_id"`
 	Iat      int64  `json:"iat"`
+	Exp      int64  `json:"exp"`
+}
+
+const defaultJWTTTLHours = 168 // 7 days
+
+var (
+	jwtSecretOnce       sync.Once
+	ephemeralJWTSecret  []byte
+	jwtWarnOnce         sync.Once
+	revokedTokensMu     sync.RWMutex
+	revokedTokensBefore = make(map[int]int64)
+)
+
+func ValidatePasswordStrength(password string) error {
+	if len(password) < 8 {
+		return errors.New("Password must be at least 8 characters long")
+	}
+	if len(password) > 128 {
+		return errors.New("Password must be at most 128 characters long")
+	}
+	var hasLetter, hasDigit bool
+	for _, r := range password {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		} else if unicode.IsDigit(r) {
+			hasDigit = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return errors.New("Password must include at least one letter and one number")
+	}
+	return nil
+}
+
+func RevokeUserTokensBefore(userID int) {
+	if userID <= 0 {
+		return
+	}
+	revokedTokensMu.Lock()
+	revokedTokensBefore[userID] = time.Now().UTC().Unix()
+	revokedTokensMu.Unlock()
+}
+
+func IsTokenRevoked(userID int, iat int64) bool {
+	if userID <= 0 {
+		return false
+	}
+	revokedTokensMu.RLock()
+	cutoff, ok := revokedTokensBefore[userID]
+	revokedTokensMu.RUnlock()
+	return ok && iat < cutoff
+}
+
+func getJWTTTL() time.Duration {
+	raw := strings.Trim(strings.TrimSpace(os.Getenv("JWT_TTL_HOURS")), "'\"")
+	if raw != "" {
+		if hrs, err := strconv.Atoi(raw); err == nil && hrs > 0 && hrs <= 24*90 {
+			return time.Duration(hrs) * time.Hour
+		}
+	}
+	return time.Duration(defaultJWTTTLHours) * time.Hour
 }
 
 func HashPassword(password string) (string, error) {
@@ -33,14 +99,24 @@ func CheckPasswordHash(password, hash string) bool {
 }
 
 func getJWTSecret() []byte {
-	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	if secret == "" {
-		secret = strings.TrimSpace(os.Getenv("ALAB_MASTER_KEY"))
+	secret := strings.Trim(strings.TrimSpace(os.Getenv("JWT_SECRET")), "'\"")
+	if secret != "" {
+		return []byte(secret)
 	}
-	if secret == "" {
-		secret = "alab-fc-default-jwt-secret-key"
+	master := strings.Trim(strings.TrimSpace(os.Getenv("ALAB_MASTER_KEY")), "'\"")
+	if master != "" {
+		jwtWarnOnce.Do(func() {
+			log.Printf("[SECURITY WARNING] JWT_SECRET is not set; falling back to ALAB_MASTER_KEY. Set a dedicated JWT_SECRET in your environment variables.")
+		})
+		return []byte(master)
 	}
-	return []byte(secret)
+	jwtSecretOnce.Do(func() {
+		buf := make([]byte, 32)
+		_, _ = rand.Read(buf)
+		ephemeralJWTSecret = []byte(hex.EncodeToString(buf))
+		log.Printf("[SECURITY WARNING] Neither JWT_SECRET nor ALAB_MASTER_KEY is set! Using an ephemeral random JWT signing key (tokens will invalidate on restart).")
+	})
+	return ephemeralJWTSecret
 }
 
 func GenerateJWT(userID int, username, email string, roleID int) (string, error) {
@@ -53,12 +129,14 @@ func GenerateJWT(userID int, username, email string, roleID int) (string, error)
 		return "", err
 	}
 
+	now := time.Now().UTC()
 	claims := JWTClaims{
 		UserID:   userID,
 		Username: username,
 		Email:    email,
 		RoleID:   roleID,
-		Iat:      time.Now().UTC().Unix(),
+		Iat:      now.Unix(),
+		Exp:      now.Add(getJWTTTL()).Unix(),
 	}
 	claimsJSON, err := json.Marshal(claims)
 	if err != nil {
@@ -100,6 +178,14 @@ func ParseJWT(tokenStr string) (*JWTClaims, error) {
 	var claims JWTClaims
 	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
 		return nil, errors.New("failed to parse token claims")
+	}
+
+	nowUnix := time.Now().UTC().Unix()
+	if claims.Exp <= 0 || nowUnix > claims.Exp {
+		return nil, errors.New("token has expired; please login again")
+	}
+	if IsTokenRevoked(claims.UserID, claims.Iat) {
+		return nil, errors.New("token has been revoked; please login again")
 	}
 
 	return &claims, nil

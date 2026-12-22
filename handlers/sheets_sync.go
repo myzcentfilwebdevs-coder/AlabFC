@@ -875,6 +875,11 @@ func SyncAllToGoogleSheets(c *fiber.Ctx) error {
 		})
 	}
 
+	RecordAuditLog(c, "manual_sheets_sync", "sheets", nil, fiber.Map{
+		"synced_tabs": targetTabs,
+		"row_counts":  rowCounts,
+	})
+
 	return c.JSON(fiber.Map{
 		"message":         fmt.Sprintf("Synced %d tab(s) to Google Sheets.", len(targetTabs)),
 		"synced_tabs":     targetTabs,
